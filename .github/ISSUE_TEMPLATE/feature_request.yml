@@ -1,0 +1,20 @@
+name: Feature Request
+description: Suggest an improvement to AnotherLayer Launcher.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We keep the core launcher lean and barebones. Optional extras (overlays, telemetry HUDs, input mappers) belong in standalone plugins rather than the main app.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What would you like to add or improve?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why is it helpful?
+    validations:
+      required: true

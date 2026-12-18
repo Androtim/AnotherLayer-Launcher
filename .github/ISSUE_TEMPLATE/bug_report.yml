@@ -1,0 +1,43 @@
+name: Launcher Bug Report
+description: Report a bug in AnotherLayer Launcher itself (UI, runner, plugins, reports, or installer).
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For crashes inside `al-run`, `LayerBench`, or hardware test reports, please use the [main AnotherLayer repository](https://github.com/Androtim/AnotherLayer/issues/new/choose).
+  - type: input
+    id: version
+    attributes:
+      label: Launcher version
+      placeholder: e.g. v0.1.0-alpha.1
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: e.g. Windows 11 25H2, Ubuntu 24.04 (Wayland)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the Tests tab
+        2. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots (optional)
+      description: Drag screenshots here or paste the relevant output from the Run log drawer.

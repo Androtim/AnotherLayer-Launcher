@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: AnotherLayer Core Bug or Hardware Report
+    url: https://github.com/Androtim/AnotherLayer/issues/new/choose
+    about: Crashes, graphics bugs, missing Windows APIs, or Quick Check / LayerBench reports belong in the main AnotherLayer repo.
+  - name: Ask in the Fluxer Community
+    url: https://fluxer.gg/fOcwWoqR
+    about: Questions, setup help, and hardware testing chat.

@@ -1,0 +1,76 @@
+name: Build & Draft Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Draft release tag name (e.g. v0.1.0-alpha.1)"
+        required: true
+        default: "v0.1.0-alpha.1"
+
+jobs:
+  publish-tauri:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-22.04
+            args: ""
+          - platform: windows-latest
+            args: ""
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system libraries
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Tauri bundle and upload to Draft Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ steps.meta.outputs.tag }}
+          releaseName: "AnotherLayer Launcher ${{ steps.meta.outputs.tag }}"
+          releaseBody: |
+            Early Public Alpha preview build of **AnotherLayer Launcher** (`MIT OR Apache-2.0`).
+
+            ### Notes
+            - **Windows:** Unsigned alpha build. Windows SmartScreen may show *More info -> Run anyway*.
+            - **Point at `al-run`:** Open **Settings -> Core paths** and point `al-run binary path` to your local `al-run.exe` / `al-run` from [AnotherLayer Releases](https://github.com/Androtim/AnotherLayer/releases).
+            - **Found a bug?** Open an issue [here](https://github.com/Androtim/AnotherLayer-Launcher/issues/new/choose) for launcher bugs, or on the [main AnotherLayer repo](https://github.com/Androtim/AnotherLayer/issues/new/choose) for runtime/hardware reports.
+          releaseDraft: true
+          prerelease: true
+          args: ${{ matrix.args }}

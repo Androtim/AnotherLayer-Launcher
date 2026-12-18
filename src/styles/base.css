@@ -1,0 +1,137 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.45 "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+#app {
+  height: 100%;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 30px;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  font-weight: 750;
+}
+
+h2 {
+  font-size: 17px;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  font-weight: 650;
+}
+
+h3 {
+  font-size: 15.5px;
+  font-weight: 650;
+}
+
+p,
+small,
+.muted {
+  color: var(--ink-muted);
+}
+
+small,
+.mono-file {
+  font-size: 13.5px;
+}
+
+code,
+pre,
+.mono-file {
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
+a {
+  color: var(--link);
+  text-decoration: none;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+button,
+input,
+select,
+.button-link {
+  font: inherit;
+  color: inherit;
+}
+
+button,
+input:not([type="checkbox"]),
+select,
+.button-link {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  min-height: 36px;
+  padding: 0 12px;
+  min-width: 0;
+}
+
+button,
+.button-link,
+summary {
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+button:hover:not(:disabled),
+.button-link:hover {
+  background: var(--cobalt-tint);
+  color: var(--link);
+  border-color: var(--cobalt);
+  text-decoration: none;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: 2px;
+}
+
+.icon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+
+[hidden] {
+  display: none !important;
+}

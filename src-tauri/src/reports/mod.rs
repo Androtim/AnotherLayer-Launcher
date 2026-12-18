@@ -1,0 +1,149 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportEntry {
+    pub file_name: String,
+    pub saved_label: String,
+    pub size_label: String,
+    pub status_label: String,
+    pub summary: String,
+    pub preview_text: String,
+    pub is_image: bool,
+}
+
+/// Ensures `file_name` is a plain single-segment filename resolving strictly inside `reports_dir`.
+pub fn ensure_report_file_contained(
+    reports_dir: &Path,
+    file_name: &str,
+) -> Result<PathBuf, String> {
+    if file_name.is_empty()
+        || file_name == "."
+        || file_name == ".."
+        || file_name.contains("..")
+        || file_name.contains(['/', '\\', ':'])
+    {
+        return Err(format!("invalid report filename `{file_name}`"));
+    }
+
+    let canon_root = fs::canonicalize(reports_dir)
+        .map_err(|e| format!("failed resolving reports directory: {e}"))?;
+    let candidate = reports_dir.join(file_name);
+    let meta = fs::symlink_metadata(&candidate)
+        .map_err(|e| format!("failed inspecting report `{file_name}`: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("report entry must be a regular file".to_owned());
+    }
+    let canon_file = fs::canonicalize(&candidate)
+        .map_err(|e| format!("failed resolving report `{file_name}`: {e}"))?;
+    if !canon_file.starts_with(&canon_root) {
+        return Err("report path escapes reports/ directory".to_owned());
+    }
+    Ok(canon_file)
+}
+
+pub fn list_reports(reports_dir: &Path) -> Result<Vec<ReportEntry>, String> {
+    if !reports_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut entries_out = Vec::new();
+    let dir_iter = fs::read_dir(reports_dir)
+        .map_err(|e| format!("failed reading {}: {e}", reports_dir.display()))?;
+
+    for item in dir_iter.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        let Ok(contained) = ensure_report_file_contained(reports_dir, &name) else {
+            continue;
+        };
+        let Ok(meta) = fs::metadata(&contained) else {
+            continue;
+        };
+        let bytes_len = meta.len();
+        let size_label = format_size(bytes_len);
+        let lower = name.to_ascii_lowercase();
+        let is_image =
+            lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg");
+
+        let (status_label, preview_text) = if is_image {
+            (
+                "Saved".to_owned(),
+                format!("Captured image file ({size_label}) in reports/{name}"),
+            )
+        } else {
+            let text = fs::read_to_string(&contained).unwrap_or_default();
+            let preview: String = text.chars().take(2400).collect();
+            let status = if text.to_ascii_lowercase().contains("fail") {
+                "Warning"
+            } else {
+                "Passed"
+            };
+            (status.to_owned(), preview)
+        };
+
+        entries_out.push(ReportEntry {
+            summary: format!("{name} · {status_label} · {size_label}"),
+            file_name: name,
+            saved_label: "Saved".to_owned(),
+            size_label,
+            status_label,
+            preview_text,
+            is_image,
+        });
+    }
+
+    entries_out.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    Ok(entries_out)
+}
+
+pub fn delete_report(reports_dir: &Path, file_name: &str) -> Result<(), String> {
+    let contained = ensure_report_file_contained(reports_dir, file_name)?;
+    fs::remove_file(contained).map_err(|e| format!("failed deleting `{file_name}`: {e}"))
+}
+
+fn format_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", (bytes as f64 / 1024.0).round() as u64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("al_reports_{label}_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn blocks_path_traversal_and_lists_clean_reports() {
+        let dir = temp_dir("containment");
+        fs::write(dir.join("hardware-report.md"), "# Passed\nVulkan 1.4.364").unwrap();
+
+        assert!(ensure_report_file_contained(&dir, "../secret.txt").is_err());
+        assert!(ensure_report_file_contained(&dir, "sub/file.txt").is_err());
+        assert!(ensure_report_file_contained(&dir, "C:\\Windows\\win.ini").is_err());
+
+        let list = list_reports(&dir).expect("list reports");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].file_name, "hardware-report.md");
+        assert_eq!(list[0].status_label, "Passed");
+
+        delete_report(&dir, "hardware-report.md").expect("deletes cleanly");
+        assert!(list_reports(&dir).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

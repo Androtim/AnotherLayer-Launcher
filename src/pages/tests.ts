@@ -1,0 +1,314 @@
+import { api, REPO_URLS } from "../api";
+import { iconSvg } from "../icons";
+import { store } from "../state";
+import type { TestKind } from "../types";
+import { esc } from "../utils/html";
+import { openModal } from "../components/modal";
+
+let activeUnlisten: (() => void) | null = null;
+
+export function renderTestsPage(): string {
+  const { hardware, testRun } = store.get();
+  const isRunning = testRun.phase === "running";
+  const pct =
+    testRun.total > 0 ? Math.min(100, Math.round((testRun.progress / testRun.total) * 100)) : 0;
+
+  const benchAction = hardware.layerBenchFound
+    ? `
+      <button
+        type="button"
+        class="btn-sm"
+        data-start-test="benchmark"
+        ${isRunning ? "disabled" : ""}
+      >
+        ${iconSvg("run")}
+        <span>Run Benchmark (102 checks)</span>
+      </button>
+    `
+    : `
+      <div class="test-action-col">
+        <a
+          class="button-link btn-sm"
+          href="${REPO_URLS.layerBenchReleases}"
+          data-external-link="${REPO_URLS.layerBenchReleases}"
+        >
+          <span>Get LayerBench v0.4.1 on GitHub</span>
+          ${iconSvg("external")}
+        </a>
+        <button type="button" class="btn-sm" data-action="locate-layerbench">
+          ${iconSvg("folder")}
+          <span>Locate existing file</span>
+        </button>
+      </div>
+    `;
+
+  const sealClass =
+    testRun.phase === "running"
+      ? "seal is-running"
+      : testRun.phase === "done"
+        ? "seal"
+        : "seal is-warn";
+  const sealIcon =
+    testRun.phase === "done" ? "check" : testRun.phase === "running" ? "clock" : "alert";
+
+  const statusActions =
+    testRun.phase === "running"
+      ? `<button type="button" data-action="cancel-test">Cancel</button>`
+      : testRun.phase === "done"
+        ? `
+          <div class="flex">
+            <button type="button" class="btn-sm" data-action="open-reports-folder">
+              ${iconSvg("folder")}
+              <span>Open reports folder</span>
+            </button>
+            <button type="button" class="btn-sm" data-action="copy-test-summary">
+              ${iconSvg("copy")}
+              <span>Copy summary</span>
+            </button>
+          </div>
+        `
+        : `
+          <button type="button" class="btn-sm" data-start-test="${testRun.kind}">
+            <span>Try again</span>
+          </button>
+        `;
+
+  const logText = testRun.logs.length > 0 ? testRun.logs.join("\n") : "Waiting for runner output...";
+
+  return `
+    <div class="page-inner">
+      <div class="page-header">
+        <div class="page-header-copy">
+          <h1>Test your hardware</h1>
+          <p>Start with Quick Check. You can run a longer test whenever you like.</p>
+        </div>
+        <span class="eyebrow">Public Alpha · Build 2</span>
+      </div>
+
+      <div class="tests-grid">
+        <article class="test-card test-card-quick">
+          <span class="tile">${iconSvg("tests")}</span>
+          <div>
+            <div class="flex between">
+              <h2>Quick Check</h2>
+              <small>~1 min</small>
+            </div>
+            <p style="margin-top: 3px;">
+              Check the GPU, Vulkan, audio, and input, then open a test window.
+            </p>
+          </div>
+          <div class="test-file">
+            ${iconSvg("reports")}
+            <span class="mono-file">hardware-report.md</span>
+          </div>
+          <button
+            type="button"
+            class="btn-primary test-action"
+            data-start-test="quick"
+            ${isRunning ? "disabled" : ""}
+          >
+            ${iconSvg("run")}
+            <span>Quick Check</span>
+          </button>
+        </article>
+
+        <article class="test-card">
+          <div class="flex between">
+            <span class="tile tile-bench">${iconSvg("cube")}</span>
+            <small>${hardware.layerBenchFound ? "102 checks" : "LayerBench not found"}</small>
+          </div>
+          <div>
+            <h2>Benchmark</h2>
+            <p style="margin-top: 4px;">
+              Run all 102 checks automatically with LayerBench v0.4.1.
+            </p>
+          </div>
+          <div class="test-file">
+            ${iconSvg("reports")}
+            <span class="mono-file">layerbench-report.json + screenshot</span>
+          </div>
+          ${benchAction}
+        </article>
+
+        <article class="test-card">
+          <div class="flex between">
+            <span class="tile tile-soak">${iconSvg("clock")}</span>
+            <small>30 min</small>
+          </div>
+          <div>
+            <h2>Memory Soak</h2>
+            <p style="margin-top: 4px;">
+              Run an optional endurance test to check graphics memory over time.
+            </p>
+          </div>
+          <div class="test-file">
+            ${iconSvg("reports")}
+            <span class="mono-file">gpu-soak.json</span>
+          </div>
+          <div class="test-action-col">
+            <button
+              type="button"
+              class="btn-sm"
+              data-start-test="soak"
+              ${isRunning ? "disabled" : ""}
+            >
+              ${iconSvg("run")}
+              <span>30-Min Memory Soak</span>
+            </button>
+          </div>
+        </article>
+      </div>
+
+      <section class="status-card" aria-label="Test status">
+        <div class="flex">
+          <span class="${sealClass}">${iconSvg(sealIcon)}</span>
+          <div class="grow">
+            <h3 role="status">${esc(testRun.summaryTitle)}</h3>
+            <p style="font-size: 13.5px;">
+              ${
+                isRunning
+                  ? testRun.kind === "benchmark"
+                    ? `${testRun.progress} of ${testRun.total} checks (${pct}%)`
+                    : `${pct}% complete`
+                  : esc(testRun.summaryDetail)
+              }
+            </p>
+          </div>
+          ${statusActions}
+        </div>
+        ${
+          isRunning
+            ? `<progress aria-label="Test progress" max="${testRun.total}" value="${testRun.progress}"></progress>`
+            : ""
+        }
+        ${
+          isRunning || testRun.phase === "failed"
+            ? `
+              <details class="run-log-details" ${isRunning ? "open" : ""}>
+                <summary>Run log</summary>
+                <pre class="run-log-box">${esc(logText)}</pre>
+              </details>
+            `
+            : ""
+        }
+      </section>
+    </div>
+  `;
+}
+
+export function bindTestsEvents(root: HTMLElement): void {
+  root.querySelectorAll<HTMLButtonElement>("[data-start-test]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const kind = btn.dataset.startTest as TestKind;
+      await startHardwareTest(kind);
+    });
+  });
+
+  root.querySelector('[data-action="cancel-test"]')?.addEventListener("click", async () => {
+    await api.cancelTest();
+    activeUnlisten?.();
+    activeUnlisten = null;
+    store.update({
+      testRun: {
+        ...store.get().testRun,
+        phase: "cancelled",
+        summaryTitle: "Test cancelled",
+        summaryDetail: "No new report was saved.",
+      },
+    });
+  });
+
+  root.querySelector('[data-action="locate-layerbench"]')?.addEventListener("click", async () => {
+    const picked = await api.locateLayerBench();
+    if (!picked) {
+      store.showToast("LayerBench selection cancelled");
+      return;
+    }
+    const hw = store.get().hardware;
+    store.update({
+      hardware: {
+        ...hw,
+        layerBenchFound: true,
+        layerBenchPath: picked,
+      },
+    });
+    store.showToast("LayerBench located");
+  });
+
+  root.querySelector('[data-action="open-reports-folder"]')?.addEventListener("click", async () => {
+    await api.openReportsFolder();
+    store.update({ activeTab: "reports" });
+  });
+
+  root.querySelector('[data-action="copy-test-summary"]')?.addEventListener("click", async () => {
+    const { hardware, testRun } = store.get();
+    const summary = `${testRun.lastReportFile ?? "report"} · ${testRun.summaryTitle} · ${hardware.gpuName} (${hardware.vramGbLabel}) · Vulkan ${hardware.vulkanVersion}`;
+    const copied = await api.copyToClipboard(summary);
+    if (copied) {
+      store.showToast("Summary copied");
+    } else {
+      openModal({ title: "Copy summary", body: summary });
+    }
+  });
+}
+
+async function startHardwareTest(kind: TestKind): Promise<void> {
+  if (store.get().testRun.phase === "running") return;
+  activeUnlisten?.();
+  activeUnlisten = null;
+
+  const title =
+    kind === "quick"
+      ? "Quick Check in progress"
+      : kind === "benchmark"
+        ? "LayerBench in progress"
+        : "30-Min Memory Soak in progress";
+
+  store.update({
+    testRun: {
+      phase: "running",
+      kind,
+      progress: 0,
+      total: 102,
+      summaryTitle: title,
+      summaryDetail: "Starting...",
+      logs: [`Starting ${title.replace(" in progress", "")}...`],
+      lastReportFile: null,
+    },
+  });
+
+  activeUnlisten = await api.startTest(kind, {
+    onProgress: (progress, total, line) => {
+      const prev = store.get().testRun;
+      if (prev.phase !== "running") return;
+      const nextLogs = line ? [...prev.logs.slice(-60), line] : prev.logs;
+      store.update({
+        testRun: {
+          ...prev,
+          progress,
+          total,
+          logs: nextLogs,
+        },
+      });
+    },
+    onFinished: async (ok, summaryTitle, summaryDetail, reportFile) => {
+      activeUnlisten?.();
+      activeUnlisten = null;
+      const prev = store.get().testRun;
+      store.update({
+        testRun: {
+          ...prev,
+          phase: ok ? "done" : "failed",
+          progress: ok ? prev.total : prev.progress,
+          summaryTitle,
+          summaryDetail,
+          lastReportFile: reportFile,
+        },
+      });
+      const reports = await api.listReports();
+      if (reports.length > 0) {
+        store.update({ reports });
+      }
+    },
+  });
+}

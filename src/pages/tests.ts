@@ -15,15 +15,17 @@ export function renderTestsPage(): string {
 
   const benchAction = hardware.layerBenchFound
     ? `
-      <button
-        type="button"
-        class="btn-sm"
-        data-start-test="benchmark"
-        ${isRunning ? "disabled" : ""}
-      >
-        ${iconSvg("run")}
-        <span>Run Benchmark (102 checks)</span>
-      </button>
+      <div class="test-action-col">
+        <button
+          type="button"
+          class="btn-sm"
+          data-start-test="benchmark"
+          ${isRunning ? "disabled" : ""}
+        >
+          ${iconSvg("run")}
+          <span>Run Benchmark (102 checks)</span>
+        </button>
+      </div>
     `
     : `
       <div class="test-action-col">

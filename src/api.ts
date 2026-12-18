@@ -18,7 +18,7 @@ export const REPO_URLS = {
   layerBenchReleases: "https://github.com/Androtim/LayerBench/releases",
   site: "https://anotherlayer.dev/",
   progress: "https://anotherlayer.dev/progress/",
-  fluxer: "https://fluxer.gg/MMCYhEF7",
+  fluxer: "https://fluxer.gg/fOcwWoqR",
 } as const;
 
 export function isTauri(): boolean {

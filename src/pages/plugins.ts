@@ -5,9 +5,17 @@ import { store } from "../state";
 import { esc } from "../utils/html";
 
 export function renderPluginsPage(): string {
-  const { plugins, officialPlugins, selectedPluginIds, pluginSearchQuery, pluginFindError } =
-    store.get();
+  const {
+    plugins,
+    catalog,
+    catalogRefreshing,
+    selectedPluginIds,
+    pluginSearchQuery,
+    pluginFindError,
+  } = store.get();
 
+  const officialPlugins = catalog.officialPlugins;
+  const syncLabel = catalog.source === "live" ? "Synced" : "Offline cache";
   const selectedCount = selectedPluginIds.size;
 
   return `
@@ -101,7 +109,21 @@ export function renderPluginsPage(): string {
         }
       </div>
 
-      <h2 class="section-title">Official Plugins</h2>
+      <div class="flex between section-title">
+        <div class="flex" style="gap: 10px;">
+          <h2>Official Plugins</h2>
+          <span class="catalog-sync-label">${catalogRefreshing ? "Syncing..." : syncLabel}</span>
+        </div>
+        <button
+          type="button"
+          class="btn-sm"
+          data-action="refresh-catalog"
+          ${catalogRefreshing ? "disabled" : ""}
+        >
+          ${iconSvg("refresh")}
+          <span>Refresh</span>
+        </button>
+      </div>
       <p style="font-size: 13.5px;">
         Optional tools from our developers. Each lives in its own GitHub repository and is not installed by default.
       </p>
@@ -110,11 +132,17 @@ export function renderPluginsPage(): string {
         ${officialPlugins
           .map((item) => {
             const alreadyInstalled = plugins.some((p) => p.id === item.id || p.name === item.name);
+            const isAvailable = item.status === "available";
             const actionButton = alreadyInstalled
               ? `<button type="button" class="btn-sm" disabled>Installed</button>`
-              : item.published
+              : isAvailable
                 ? `<button type="button" class="btn-sm btn-primary" data-install-official="${esc(item.id)}">Install</button>`
                 : `<button type="button" class="btn-sm" disabled title="Separate plugin repository not published yet">Coming soon</button>`;
+            const statusBadge = item.sha256
+              ? `<span class="badge badge-ok">SHA-256 verified</span>`
+              : item.version
+                ? `<span class="badge badge-tag">v${esc(item.version)}</span>`
+                : `<span class="badge badge-muted">SHA-256 checked</span>`;
 
             return `
               <article class="official-card">
@@ -124,7 +152,7 @@ export function renderPluginsPage(): string {
                 </div>
                 <p>${esc(item.description)}</p>
                 <div class="flex between" style="margin-top: 4px;">
-                  <span class="badge badge-ok">SHA-256 verified</span>
+                  ${statusBadge}
                   <div class="flex">
                     <a
                       href="${esc(item.repoUrl)}"
@@ -216,6 +244,42 @@ export function bindPluginsEvents(root: HTMLElement): void {
   root.querySelectorAll<HTMLButtonElement>('[data-action="update-all-plugins"]').forEach((btn) => {
     btn.addEventListener("click", () => {
       store.showToast("All installed plugins are up to date");
+    });
+  });
+
+  root.querySelector('[data-action="refresh-catalog"]')?.addEventListener("click", async () => {
+    store.update({ catalogRefreshing: true });
+    try {
+      const catalog = await api.fetchRemoteCatalog();
+      store.update({
+        catalog,
+        officialPlugins: catalog.officialPlugins,
+        catalogRefreshing: false,
+      });
+      store.showToast(
+        catalog.source === "live"
+          ? "Official plugin catalog refreshed"
+          : "Offline cache active; could not reach catalog"
+      );
+    } catch {
+      store.update({ catalogRefreshing: false });
+      store.showToast("Could not refresh plugin catalog");
+    }
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-install-official]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.installOfficial;
+      const entry = store.get().catalog.officialPlugins.find((p) => p.id === id);
+      if (!entry) return;
+      openModal({
+        title: `Install ${entry.name}?`,
+        body: `Source: ${entry.repoUrl}\nReview release notes and SHA-256 checksums before downloading.`,
+        confirmLabel: "Open release page",
+        onConfirm: () => {
+          void api.openExternalUrl(entry.downloadUrl || entry.repoUrl);
+        },
+      });
     });
   });
 

@@ -115,6 +115,180 @@
   color: var(--link);
 }
 
+.badge-muted {
+  background: var(--surface-alt);
+  color: var(--ink-muted);
+}
+
+.catalog-sync-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.update-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.update-version-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.update-version-item b {
+  display: inline;
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.update-version-item a {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 13px;
+}
+
+.update-version-item a svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Remote Announcement Banners */
+.banner-slot {
+  margin-bottom: 14px;
+}
+
+.banner-stack {
+  display: grid;
+  gap: 8px;
+}
+
+.remote-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+.remote-banner--info {
+  background: var(--cobalt-tint);
+  border-color: rgba(37, 99, 235, 0.28);
+  color: var(--ink);
+}
+
+.remote-banner--info .remote-banner__icon {
+  color: var(--link);
+}
+
+.remote-banner--success {
+  background: var(--emerald-tint);
+  border-color: rgba(22, 163, 74, 0.28);
+  color: var(--emerald-ink);
+}
+
+.remote-banner--warning {
+  background: var(--amber-tint);
+  border-color: rgba(217, 119, 6, 0.32);
+  color: var(--amber-ink);
+}
+
+:root[data-theme="dark"] .remote-banner--info {
+  border-color: rgba(147, 197, 253, 0.28);
+}
+
+:root[data-theme="dark"] .remote-banner--success {
+  border-color: rgba(134, 239, 172, 0.25);
+}
+
+:root[data-theme="dark"] .remote-banner--warning {
+  border-color: rgba(252, 211, 77, 0.28);
+}
+
+.remote-banner__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.remote-banner__icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.remote-banner__copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.remote-banner__title {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.remote-banner__message {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.38;
+  color: inherit;
+  opacity: 0.9;
+}
+
+.remote-banner__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.remote-banner__cta {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--border-strong);
+  white-space: nowrap;
+}
+
+.remote-banner__cta svg {
+  width: 13px;
+  height: 13px;
+}
+
+.remote-banner__dismiss {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  border-color: transparent;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  display: grid;
+  place-items: center;
+  box-shadow: none;
+}
+
+.remote-banner__dismiss:hover:not(:disabled) {
+  opacity: 1;
+  background: rgba(128, 128, 128, 0.14);
+  border-color: transparent;
+}
+
+.remote-banner__dismiss svg {
+  width: 15px;
+  height: 15px;
+}
+
 .notice {
   background: var(--amber-tint);
   color: var(--amber-ink);
@@ -486,5 +660,12 @@ dialog.modal-box p {
   }
   .report-row .col-hide-sm {
     display: none;
+  }
+  .remote-banner {
+    flex-wrap: wrap;
+  }
+  .remote-banner__actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }

@@ -19,6 +19,10 @@ pub struct InstalledPlugin {
     pub description: String,
 }
 
+fn default_plugin_status() -> String {
+    "coming_soon".to_owned()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OfficialPluginEntry {
@@ -26,8 +30,18 @@ pub struct OfficialPluginEntry {
     pub name: String,
     pub capability: String,
     pub description: String,
+    #[serde(alias = "repo_url")]
     pub repo_url: String,
+    #[serde(default)]
     pub published: bool,
+    #[serde(default = "default_plugin_status")]
+    pub status: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default, alias = "download_url")]
+    pub download_url: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -63,36 +77,52 @@ pub struct RepoValidationResult {
 pub fn official_catalog() -> Vec<OfficialPluginEntry> {
     vec![
         OfficialPluginEntry {
-            id: "al-plugin-overlay".to_owned(),
+            id: "anotherlayer-overlay".to_owned(),
             name: "In-App Overlay".to_owned(),
             capability: "Overlay".to_owned(),
             description: "Adjust basic display settings while an app is running.".to_owned(),
-            repo_url: "https://github.com/Androtim/AnotherLayer".to_owned(),
+            repo_url: "https://github.com/Androtim/AnotherLayer-Plugin-Overlay".to_owned(),
             published: false,
+            status: "coming_soon".to_owned(),
+            version: None,
+            download_url: None,
+            sha256: None,
         },
         OfficialPluginEntry {
-            id: "al-plugin-telemetry".to_owned(),
+            id: "anotherlayer-telemetry-hud".to_owned(),
             name: "Telemetry HUD".to_owned(),
             capability: "Telemetry".to_owned(),
             description: "Lightweight frame-time graph and memory readout.".to_owned(),
-            repo_url: "https://github.com/Androtim/AnotherLayer".to_owned(),
+            repo_url: "https://github.com/Androtim/AnotherLayer-Plugin-Telemetry".to_owned(),
             published: false,
+            status: "coming_soon".to_owned(),
+            version: None,
+            download_url: None,
+            sha256: None,
         },
         OfficialPluginEntry {
-            id: "al-plugin-input".to_owned(),
+            id: "anotherlayer-input-mapper".to_owned(),
             name: "Input Mapper".to_owned(),
             capability: "Input".to_owned(),
             description: "Custom controller profiles and dead-zone tuning.".to_owned(),
-            repo_url: "https://github.com/Androtim/AnotherLayer".to_owned(),
+            repo_url: "https://github.com/Androtim/AnotherLayer-Plugin-Input".to_owned(),
             published: false,
+            status: "coming_soon".to_owned(),
+            version: None,
+            download_url: None,
+            sha256: None,
         },
         OfficialPluginEntry {
-            id: "al-plugin-upscaler".to_owned(),
+            id: "anotherlayer-upscaler-hook".to_owned(),
             name: "Upscaler Hook".to_owned(),
             capability: "Upscaler".to_owned(),
             description: "Connect optional open-source image scaling backends.".to_owned(),
-            repo_url: "https://github.com/Androtim/AnotherLayer".to_owned(),
+            repo_url: "https://github.com/Androtim/AnotherLayer-Plugin-Upscaler".to_owned(),
             published: false,
+            status: "coming_soon".to_owned(),
+            version: None,
+            download_url: None,
+            sha256: None,
         },
     ]
 }

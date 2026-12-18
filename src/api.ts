@@ -2,9 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppProfile,
+  BannerItem,
+  BannerSeverity,
   HardwareStatus,
   InstalledPlugin,
   LauncherSettings,
+  OfficialPluginEntry,
+  ReleaseInfo,
+  RemoteCatalog,
   ReportEntry,
   TestKind,
   UpdateCheckResult,
@@ -89,6 +94,180 @@ const DEMO_REPORTS: ReportEntry[] = [
     isImage: true,
   },
 ];
+
+const DEMO_CATALOG: RemoteCatalog = {
+  schemaVersion: 1,
+  updatedAt: "2026-12-18T21:00:00Z",
+  latest: {
+    core: {
+      version: "Build 2",
+      tag: "build-2",
+      releaseUrl: "https://github.com/Androtim/AnotherLayer/releases/tag/build-2",
+      notes: "Public Alpha Build 2 with LayerBench v0.4.1 support.",
+    },
+    launcher: {
+      version: "0.1.1-alpha.1",
+      tag: "v0.1.1-alpha.1",
+      releaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases",
+      notes: "Adds live remote banners and plugin catalog sync.",
+    },
+    layerbench: {
+      version: "0.4.1",
+      tag: "v0.4.1",
+      releaseUrl: "https://github.com/Androtim/LayerBench/releases/tag/v0.4.1",
+      notes: null,
+    },
+  },
+  banners: [
+    {
+      id: "alpha-welcome-2026-12",
+      enabled: true,
+      severity: "info",
+      title: "Public Alpha Testing Open",
+      message:
+        "14 GPUs across NVIDIA, AMD, and Intel Arc are now verified (including Intel Arc B580 and B390 handheld). Run Quick Check to add your rig!",
+      ctaLabel: "Hardware Testing Guide",
+      ctaUrl: "https://github.com/Androtim/AnotherLayer/blob/main/docs/HARDWARE_TESTING.md",
+      dismissible: true,
+      minLauncherVersion: null,
+      maxLauncherVersion: null,
+      expiresAt: null,
+    },
+  ],
+  officialPlugins: [
+    {
+      id: "anotherlayer-overlay",
+      name: "In-App Overlay",
+      description: "Adjust basic display settings while an app is running.",
+      capability: "Overlay",
+      status: "coming_soon",
+      published: false,
+      version: null,
+      repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Overlay",
+      downloadUrl: null,
+      sha256: null,
+    },
+    {
+      id: "anotherlayer-telemetry-hud",
+      name: "Telemetry HUD",
+      description: "Lightweight frame-time graph and memory readout.",
+      capability: "Telemetry",
+      status: "coming_soon",
+      published: false,
+      version: null,
+      repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Telemetry",
+      downloadUrl: null,
+      sha256: null,
+    },
+    {
+      id: "anotherlayer-input-mapper",
+      name: "Input Mapper",
+      description: "Custom controller profiles and dead-zone tuning.",
+      capability: "Input",
+      status: "coming_soon",
+      published: false,
+      version: null,
+      repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Input",
+      downloadUrl: null,
+      sha256: null,
+    },
+    {
+      id: "anotherlayer-upscaler-hook",
+      name: "Upscaler Hook",
+      description: "Connect optional open-source image scaling backends.",
+      capability: "Upscaler",
+      status: "coming_soon",
+      published: false,
+      version: null,
+      repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Upscaler",
+      downloadUrl: null,
+      sha256: null,
+    },
+  ],
+  source: "live",
+};
+
+interface WireReleaseInfo {
+  version: string;
+  tag: string;
+  release_url: string;
+  notes?: string | null;
+}
+
+interface WireBannerItem {
+  id: string;
+  enabled: boolean;
+  severity: string;
+  title: string;
+  message: string;
+  cta_label?: string | null;
+  cta_url?: string | null;
+  dismissible: boolean;
+  min_launcher_version?: string | null;
+  max_launcher_version?: string | null;
+  expires_at?: string | null;
+}
+
+interface WireRemoteCatalog {
+  schema_version: number;
+  updated_at: string;
+  latest: {
+    core: WireReleaseInfo;
+    launcher: WireReleaseInfo;
+    layerbench: WireReleaseInfo;
+  };
+  banners: WireBannerItem[];
+  official_plugins: OfficialPluginEntry[];
+  source: string;
+}
+
+function mapReleaseInfo(raw: WireReleaseInfo): ReleaseInfo {
+  return {
+    version: raw.version,
+    tag: raw.tag,
+    releaseUrl: raw.release_url,
+    notes: raw.notes ?? null,
+  };
+}
+
+function mapBanner(raw: WireBannerItem): BannerItem {
+  const severity: BannerSeverity =
+    raw.severity === "success" || raw.severity === "warning" ? raw.severity : "info";
+  return {
+    id: raw.id,
+    enabled: raw.enabled,
+    severity,
+    title: raw.title,
+    message: raw.message,
+    ctaLabel: raw.cta_label ?? null,
+    ctaUrl: raw.cta_url ?? null,
+    dismissible: raw.dismissible,
+    minLauncherVersion: raw.min_launcher_version ?? null,
+    maxLauncherVersion: raw.max_launcher_version ?? null,
+    expiresAt: raw.expires_at ?? null,
+  };
+}
+
+function mapWireCatalog(raw: WireRemoteCatalog): RemoteCatalog {
+  return {
+    schemaVersion: raw.schema_version,
+    updatedAt: raw.updated_at,
+    latest: {
+      core: mapReleaseInfo(raw.latest.core),
+      launcher: mapReleaseInfo(raw.latest.launcher),
+      layerbench: mapReleaseInfo(raw.latest.layerbench),
+    },
+    banners: (raw.banners ?? []).map(mapBanner),
+    officialPlugins: (raw.official_plugins ?? []).map((p) => ({
+      ...p,
+      status: p.status || (p.published ? "available" : "coming_soon"),
+      version: p.version ?? null,
+      downloadUrl: p.downloadUrl ?? null,
+      sha256: p.sha256 ?? null,
+    })),
+    source: raw.source === "live" ? "live" : "offline_fallback",
+  };
+}
 
 let demoTimer: number | undefined;
 let demoReportsState = [...DEMO_REPORTS];
@@ -314,16 +493,37 @@ export const api = {
     }
   },
 
+  async fetchRemoteCatalog(): Promise<RemoteCatalog> {
+    if (isTauri()) {
+      const raw = await invoke<WireRemoteCatalog>("fetch_remote_catalog");
+      return mapWireCatalog(raw);
+    }
+    return {
+      ...DEMO_CATALOG,
+      banners: DEMO_CATALOG.banners.map((b) => ({ ...b })),
+      officialPlugins: DEMO_CATALOG.officialPlugins.map((p) => ({ ...p })),
+    };
+  },
+
   async checkForUpdates(): Promise<UpdateCheckResult> {
     if (isTauri()) {
       return invoke<UpdateCheckResult>("check_for_updates");
     }
     return {
       upToDate: true,
-      currentLabel: "Public Alpha · Build 2",
-      latestLabel: "Public Alpha · Build 2",
+      currentLabel: "Launcher v0.1.1 · Public Alpha · Build 2",
+      latestLabel: "v0.1.1 / Build 2",
       releaseUrl: REPO_URLS.anotherLayerReleases,
-      note: "You are on the latest verified build. Updates never install silently.",
+      note: "Both Launcher and AnotherLayer core match the latest release. Updates never install silently.",
+      launcherUpToDate: true,
+      launcherCurrentVersion: "0.1.1",
+      launcherLatestVersion: DEMO_CATALOG.latest.launcher.version,
+      launcherReleaseUrl: DEMO_CATALOG.latest.launcher.releaseUrl,
+      coreUpToDate: true,
+      coreCurrentLabel: "Public Alpha · Build 2",
+      coreLatestVersion: DEMO_CATALOG.latest.core.version,
+      coreReleaseUrl: DEMO_CATALOG.latest.core.releaseUrl,
+      catalogSource: DEMO_CATALOG.source,
     };
   },
 

@@ -72,6 +72,9 @@ const ICON_PATHS = {
   cube: "M12 2l10 5v10l-10 5-10-5V7zM2 7l10 5 10-5M12 12v10",
   shield: "M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z",
   external: "M14 3h7v7m0-7L10 14m-4-7H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2",
+  info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4m0-4h.01",
+  close: "M18 6L6 18M6 6l12 12",
+  refresh: "M21 12a9 9 0 1 1-2.64-6.36L21 8m0-5v5h-5",
 } as const;
 
 export type IconName = keyof typeof ICON_PATHS;

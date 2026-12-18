@@ -1,4 +1,5 @@
 import { api } from "../api";
+import { hasDismissedBanners, resetDismissedBanners } from "../components/banners";
 import { iconSvg } from "../icons";
 import { store } from "../state";
 import type { LauncherSettings, ThemePreference } from "../types";
@@ -6,17 +7,18 @@ import { esc } from "../utils/html";
 
 export function renderSettingsPage(): string {
   const { settings, updateCheck } = store.get();
+  const dismissedAny = hasDismissedBanners();
 
   return `
     <div class="page-inner settings-compact">
-      <div class="page-header" style="margin-bottom: 10px;">
+      <div class="page-header" style="margin-bottom: 14px;">
         <div class="page-header-copy">
           <h1>Settings</h1>
         </div>
         <span class="eyebrow">Public Alpha · Build 2</span>
       </div>
 
-      <h2 class="section-title" style="margin-top: 4px;">Appearance</h2>
+      <h2 class="section-title" style="margin-top: 8px;">Appearance</h2>
       <div class="panel">
         <div class="row">
           ${iconSvg("light")}
@@ -46,7 +48,7 @@ export function renderSettingsPage(): string {
           ${iconSvg("cube")}
           <div class="row-copy">
             <b>AnotherLayer core · Build 2</b>
-            <p>Updates require your approval and SHA-256 verification. Never silent.</p>
+            <p>Launcher v0.1.1 · Updates require your approval and SHA-256 verification. Never silent.</p>
           </div>
           <button type="button" data-action="check-updates">Check for updates</button>
         </div>
@@ -58,12 +60,34 @@ export function renderSettingsPage(): string {
               <div class="row-copy">
                 <b>${updateCheck.upToDate ? "You are up to date" : `Update available: ${esc(updateCheck.latestLabel)}`}</b>
                 <p>${esc(updateCheck.note)}</p>
+                <div class="update-links">
+                  <span class="update-version-item">
+                    Launcher: <b>v${esc(updateCheck.launcherLatestVersion)}</b>
+                    <a href="${esc(updateCheck.launcherReleaseUrl)}" data-external-link="${esc(updateCheck.launcherReleaseUrl)}">Releases ${iconSvg("external")}</a>
+                  </span>
+                  <span class="update-version-item">
+                    Core: <b>${esc(updateCheck.coreLatestVersion)}</b>
+                    <a href="${esc(updateCheck.coreReleaseUrl)}" data-external-link="${esc(updateCheck.coreReleaseUrl)}">Releases ${iconSvg("external")}</a>
+                  </span>
+                </div>
               </div>
-              ${
-                updateCheck.upToDate
-                  ? `<span class="badge badge-ok">${esc(updateCheck.currentLabel)}</span>`
-                  : `<a class="button-link btn-sm btn-primary" href="${esc(updateCheck.releaseUrl)}" data-external-link="${esc(updateCheck.releaseUrl)}">Open GitHub Release</a>`
-              }
+              <span class="badge ${updateCheck.upToDate ? "badge-ok" : "badge-warn"}">
+                ${updateCheck.catalogSource === "live" ? "Live check" : "Offline cache"}
+              </span>
+            </div>
+          `
+            : ""
+        }
+        ${
+          dismissedAny
+            ? `
+            <div class="row">
+              ${iconSvg("info")}
+              <div class="row-copy">
+                <b>Announcements</b>
+                <p>Some announcement banners are currently hidden.</p>
+              </div>
+              <button type="button" class="btn-link" data-action="reset-banners">Reset dismissed banners</button>
             </div>
           `
             : ""
@@ -171,6 +195,11 @@ export function bindSettingsEvents(root: HTMLElement): void {
     } catch (err) {
       store.showToast(`Update check failed: ${String(err)}`);
     }
+  });
+
+  root.querySelector('[data-action="reset-banners"]')?.addEventListener("click", () => {
+    resetDismissedBanners();
+    store.showToast("Dismissed banners restored");
   });
 
   root.querySelector<HTMLInputElement>("#setting-al-run")?.addEventListener("input", (e) => {

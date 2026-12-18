@@ -4,6 +4,7 @@ import "./styles/layout.css";
 import "./styles/components.css";
 
 import { api } from "./api";
+import { bindBannerEvents, renderBanners } from "./components/banners";
 import { bindModalEvents, renderModalShell } from "./components/modal";
 import { renderSidebar, resolveDarkMode } from "./components/sidebar";
 import { renderStatusBar } from "./components/statusbar";
@@ -46,10 +47,13 @@ function renderApp(): void {
       break;
   }
 
+  const bannersHtml = renderBanners(state.catalog.banners);
+
   appRoot.innerHTML = `
     <div class="shell">
       ${renderSidebar(state.activeTab, state.settings.theme)}
       <main class="main-pane" id="main-pane">
+        ${bannersHtml ? `<div class="page-inner banner-slot">${bannersHtml}</div>` : ""}
         ${pageHtml}
       </main>
       ${renderStatusBar(state.hardware)}
@@ -63,6 +67,7 @@ function renderApp(): void {
 
   const mainPane = document.getElementById("main-pane");
   if (mainPane) {
+    bindBannerEvents(mainPane, renderApp);
     switch (state.activeTab) {
       case "tests":
         bindTestsEvents(mainPane);
@@ -166,6 +171,16 @@ async function bootstrap(): Promise<void> {
     });
   } catch (err) {
     store.showToast(`Initialization note: ${String(err)}`);
+  }
+
+  try {
+    const catalog = await api.fetchRemoteCatalog();
+    store.update({
+      catalog,
+      officialPlugins: catalog.officialPlugins,
+    });
+  } catch {
+    // Offline fallback remains active automatically.
   }
 }
 

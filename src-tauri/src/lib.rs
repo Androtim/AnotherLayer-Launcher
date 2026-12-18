@@ -1,3 +1,4 @@
+pub mod catalog;
 pub mod hardware;
 pub mod plugins;
 pub mod profiles;
@@ -7,6 +8,7 @@ pub mod updater;
 
 #[cfg(feature = "desktop")]
 mod desktop_app {
+    use crate::catalog::{self, RemoteCatalog};
     use crate::hardware::{self, HardwareStatus};
     use crate::plugins::{self, InstalledPlugin, RepoValidationResult};
     use crate::profiles::{self, LauncherSettings};
@@ -322,8 +324,18 @@ mod desktop_app {
     }
 
     #[tauri::command]
+    fn fetch_remote_catalog() -> RemoteCatalog {
+        catalog::fetch_catalog()
+    }
+
+    #[tauri::command]
     fn check_for_updates() -> UpdateCheckResult {
-        updater::evaluate_release_tag(updater::CURRENT_BUILD_TAG, updater::CURRENT_BUILD_TAG)
+        let remote = catalog::fetch_catalog();
+        updater::evaluate_catalog_updates(
+            &remote,
+            catalog::CURRENT_LAUNCHER_VERSION,
+            updater::CURRENT_BUILD_TAG,
+        )
     }
 
     #[tauri::command]
@@ -388,6 +400,7 @@ mod desktop_app {
                 open_reports_folder,
                 load_settings,
                 save_settings,
+                fetch_remote_catalog,
                 check_for_updates,
                 open_external_url,
             ])

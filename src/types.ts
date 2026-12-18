@@ -61,6 +61,48 @@ export interface OfficialPluginEntry {
   description: string;
   repoUrl: string;
   published: boolean;
+  status: string;
+  version: string | null;
+  downloadUrl: string | null;
+  sha256: string | null;
+}
+
+export type BannerSeverity = "info" | "success" | "warning";
+
+export interface BannerItem {
+  id: string;
+  enabled: boolean;
+  severity: BannerSeverity;
+  title: string;
+  message: string;
+  ctaLabel: string | null;
+  ctaUrl: string | null;
+  dismissible: boolean;
+  minLauncherVersion: string | null;
+  maxLauncherVersion: string | null;
+  expiresAt: string | null;
+}
+
+export interface ReleaseInfo {
+  version: string;
+  tag: string;
+  releaseUrl: string;
+  notes: string | null;
+}
+
+export interface LatestReleases {
+  core: ReleaseInfo;
+  launcher: ReleaseInfo;
+  layerbench: ReleaseInfo;
+}
+
+export interface RemoteCatalog {
+  schemaVersion: number;
+  updatedAt: string;
+  latest: LatestReleases;
+  banners: BannerItem[];
+  officialPlugins: OfficialPluginEntry[];
+  source: "live" | "offline_fallback";
 }
 
 export interface ReportEntry {
@@ -90,6 +132,15 @@ export interface UpdateCheckResult {
   latestLabel: string;
   releaseUrl: string;
   note: string;
+  launcherUpToDate: boolean;
+  launcherCurrentVersion: string;
+  launcherLatestVersion: string;
+  launcherReleaseUrl: string;
+  coreUpToDate: boolean;
+  coreCurrentLabel: string;
+  coreLatestVersion: string;
+  coreReleaseUrl: string;
+  catalogSource: string;
 }
 
 export interface ModalConfig {

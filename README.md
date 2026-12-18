@@ -2,7 +2,9 @@
 
 Standalone Tauri v2 desktop companion for [AnotherLayer](https://github.com/Androtim/AnotherLayer) and [LayerBench](https://github.com/Androtim/LayerBench) on Windows and Linux.
 
-> **Public Alpha (`v0.1.0`):** Prebuilt preview installers are published on [Releases](https://github.com/Androtim/AnotherLayer-Launcher/releases). The launcher itself is intentionally barebones; optional extras live in separate opt-in plugins.
+> **Public Alpha (`v0.1.1`):** Prebuilt preview installers are published on [Releases](https://github.com/Androtim/AnotherLayer-Launcher/releases). The launcher itself is intentionally barebones; optional extras live in separate opt-in plugins.
+
+> **How this project is built:** AnotherLayer Launcher is human-directed and developed with AI coding agents, backed by human review, community contributions, automated Windows and Linux builds, and visual UI verification.
 
 ## Links
 

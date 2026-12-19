@@ -1,8 +1,45 @@
+import { startCoreInstall } from "../components/install";
 import { iconSvg } from "../icons";
-import type { HardwareStatus } from "../types";
+import type { HardwareStatus, ToolInstallState } from "../types";
 import { esc } from "../utils/html";
 
-export function renderStatusBar(hardware: HardwareStatus): string {
+export function renderStatusBar(hardware: HardwareStatus, installState: ToolInstallState): string {
+  if (!hardware.probeComplete) {
+    return `
+      <footer class="statusbar" role="status">
+        <div class="statusbar-main">
+          ${iconSvg("chip")}
+          <span>Checking hardware...</span>
+        </div>
+        <span class="statusbar-meta">Public Alpha · Build 2</span>
+      </footer>
+    `;
+  }
+
+  if (!hardware.alRunAvailable) {
+    const busy = installState.activeTool === "anotherlayer";
+    const statusText = busy
+      ? esc(installState.message || "Installing AnotherLayer core...")
+      : "AnotherLayer core (al-run) not installed yet";
+    return `
+      <footer class="statusbar is-setup" role="status">
+        <div class="statusbar-main">
+          ${iconSvg("cube")}
+          <span>${statusText}</span>
+          <button
+            type="button"
+            class="btn-sm btn-primary"
+            data-action="statusbar-install-core"
+            ${installState.activeTool !== null ? "disabled" : ""}
+          >
+            ${busy ? `Installing (${installState.percent}%)` : "Install AnotherLayer"}
+          </button>
+        </div>
+        <span class="statusbar-meta">Public Alpha · Build 2</span>
+      </footer>
+    `;
+  }
+
   if (hardware.driverWarning) {
     return `
       <footer class="statusbar is-warn" role="status">
@@ -14,22 +51,34 @@ export function renderStatusBar(hardware: HardwareStatus): string {
             ${iconSvg("external")}
           </a>
         </div>
-        <span class="statusbar-meta">${esc(hardware.gpuName)} (${esc(hardware.vramGbLabel)})</span>
+        <span class="statusbar-meta">${esc(hardware.gpuName)}${hardware.vramGbLabel ? ` (${esc(hardware.vramGbLabel)})` : ""}</span>
       </footer>
     `;
   }
 
+  const vramSuffix = hardware.vramGbLabel ? ` (${esc(hardware.vramGbLabel)})` : "";
+  const isReady = hardware.vulkanOk;
   return `
     <footer class="statusbar" role="status">
       <div class="statusbar-main">
         ${iconSvg("chip")}
-        <span>${esc(hardware.gpuName)} (${esc(hardware.vramGbLabel)}) · Vulkan ${esc(hardware.vulkanVersion)}</span>
-        <span class="badge badge-ok">
-          ${iconSvg("check")}
-          Ready
-        </span>
+        <span>${esc(hardware.gpuName)}${vramSuffix}${hardware.vulkanVersion !== "Not checked" ? ` · Vulkan ${esc(hardware.vulkanVersion)}` : ""}</span>
+        ${
+          isReady
+            ? `<span class="badge badge-ok">
+                ${iconSvg("check")}
+                Ready
+              </span>`
+            : `<span class="badge badge-muted">Installed</span>`
+        }
       </div>
       <span class="statusbar-meta">Public Alpha · Build 2</span>
     </footer>
   `;
+}
+
+export function bindStatusBarEvents(root: HTMLElement): void {
+  root.querySelector('[data-action="statusbar-install-core"]')?.addEventListener("click", () => {
+    void startCoreInstall();
+  });
 }

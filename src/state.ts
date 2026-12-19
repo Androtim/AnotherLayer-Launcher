@@ -1,5 +1,6 @@
 import type {
   AppProfile,
+  DetectedTools,
   HardwareStatus,
   InstalledPlugin,
   LauncherSettings,
@@ -8,12 +9,15 @@ import type {
   RemoteCatalog,
   ReportEntry,
   TestRunState,
+  ToolInstallState,
   UpdateCheckResult,
 } from "./types";
 
 export interface AppState {
   activeTab: NavTab;
   hardware: HardwareStatus;
+  tools: DetectedTools | null;
+  installState: ToolInstallState;
   testRun: TestRunState;
   profiles: AppProfile[];
   selectedProfileId: string;
@@ -30,35 +34,90 @@ export interface AppState {
   toastMessage: string;
 }
 
+const DEFAULT_OFFICIAL_PLUGINS: OfficialPluginEntry[] = [
+  {
+    id: "anotherlayer-overlay",
+    name: "In-App Overlay",
+    capability: "Overlay",
+    description: "Adjust basic display settings while an app is running.",
+    repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Overlay",
+    published: false,
+    status: "coming_soon",
+    version: null,
+    downloadUrl: null,
+    sha256: null,
+  },
+  {
+    id: "anotherlayer-telemetry-hud",
+    name: "Telemetry HUD",
+    capability: "Telemetry",
+    description: "Lightweight frame-time graph and memory readout.",
+    repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Telemetry",
+    published: false,
+    status: "coming_soon",
+    version: null,
+    downloadUrl: null,
+    sha256: null,
+  },
+  {
+    id: "anotherlayer-input-mapper",
+    name: "Input Mapper",
+    capability: "Input",
+    description: "Custom controller profiles and dead-zone tuning.",
+    repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Input",
+    published: false,
+    status: "coming_soon",
+    version: null,
+    downloadUrl: null,
+    sha256: null,
+  },
+  {
+    id: "anotherlayer-upscaler-hook",
+    name: "Upscaler Hook",
+    capability: "Upscaler",
+    description: "Connect optional open-source image scaling backends.",
+    repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Upscaler",
+    published: false,
+    status: "coming_soon",
+    version: null,
+    downloadUrl: null,
+    sha256: null,
+  },
+];
+
 export const INITIAL_STATE: AppState = {
   activeTab: "tests",
   hardware: {
-    gpuName: "Intel Arc B580",
-    vramGbLabel: "12 GB",
-    vendor: "Intel",
-    vulkanVersion: "1.4.364",
-    vulkanOk: true,
+    gpuName: "Checking hardware...",
+    vramGbLabel: "",
+    vendor: "Unknown",
+    vulkanVersion: "Not checked",
+    vulkanOk: false,
     driverWarning: false,
-    driverUrl: "https://www.intel.com/content/www/us/en/download-center/home.html",
-    driverLinkLabel: "Official Intel driver page",
-    alRunAvailable: true,
-    layerBenchFound: true,
-    layerBenchPath: "LayerBench.exe",
+    driverUrl: "https://github.com/Androtim/AnotherLayer/releases",
+    driverLinkLabel: "Get AnotherLayer al-run",
+    alRunAvailable: false,
+    alRunPath: null,
+    layerBenchFound: false,
+    layerBenchPath: null,
+    probeComplete: false,
+  },
+  tools: null,
+  installState: {
+    activeTool: null,
+    percent: 0,
+    message: "",
+    error: null,
   },
   testRun: {
-    phase: "done",
-    kind: "benchmark",
-    progress: 102,
+    phase: "idle",
+    kind: "quick",
+    progress: 0,
     total: 102,
-    summaryTitle: "All 102/102 checks passed",
-    summaryDetail: "LayerBench · 14:32 · Saved in reports/",
-    logs: [
-      "Checking GPU and Vulkan 1.4 baseline",
-      "Checking audio sink and controller input",
-      "Running 102 LayerBench checks",
-      "Saved reports/layerbench-report.json",
-    ],
-    lastReportFile: "layerbench-report.json",
+    summaryTitle: "",
+    summaryDetail: "",
+    logs: [],
+    lastReportFile: null,
   },
   profiles: [
     {
@@ -86,56 +145,7 @@ export const INITIAL_STATE: AppState = {
   ],
   selectedProfileId: "layerbench",
   plugins: [],
-  officialPlugins: [
-    {
-      id: "anotherlayer-overlay",
-      name: "In-App Overlay",
-      capability: "Overlay",
-      description: "Adjust basic display settings while an app is running.",
-      repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Overlay",
-      published: false,
-      status: "coming_soon",
-      version: null,
-      downloadUrl: null,
-      sha256: null,
-    },
-    {
-      id: "anotherlayer-telemetry-hud",
-      name: "Telemetry HUD",
-      capability: "Telemetry",
-      description: "Lightweight frame-time graph and memory readout.",
-      repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Telemetry",
-      published: false,
-      status: "coming_soon",
-      version: null,
-      downloadUrl: null,
-      sha256: null,
-    },
-    {
-      id: "anotherlayer-input-mapper",
-      name: "Input Mapper",
-      capability: "Input",
-      description: "Custom controller profiles and dead-zone tuning.",
-      repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Input",
-      published: false,
-      status: "coming_soon",
-      version: null,
-      downloadUrl: null,
-      sha256: null,
-    },
-    {
-      id: "anotherlayer-upscaler-hook",
-      name: "Upscaler Hook",
-      capability: "Upscaler",
-      description: "Connect optional open-source image scaling backends.",
-      repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Upscaler",
-      published: false,
-      status: "coming_soon",
-      version: null,
-      downloadUrl: null,
-      sha256: null,
-    },
-  ],
+  officialPlugins: DEFAULT_OFFICIAL_PLUGINS.map((p) => ({ ...p })),
   catalog: {
     schemaVersion: 1,
     updatedAt: "2026-12-18T21:00:00Z",
@@ -147,8 +157,8 @@ export const INITIAL_STATE: AppState = {
         notes: "Public Alpha Build 2 with LayerBench v0.4.1 support.",
       },
       launcher: {
-        version: "0.1.1",
-        tag: "v0.1.1",
+        version: "0.1.2",
+        tag: "v0.1.2",
         releaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases",
         notes: null,
       },
@@ -160,56 +170,7 @@ export const INITIAL_STATE: AppState = {
       },
     },
     banners: [],
-    officialPlugins: [
-      {
-        id: "anotherlayer-overlay",
-        name: "In-App Overlay",
-        capability: "Overlay",
-        description: "Adjust basic display settings while an app is running.",
-        repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Overlay",
-        published: false,
-        status: "coming_soon",
-        version: null,
-        downloadUrl: null,
-        sha256: null,
-      },
-      {
-        id: "anotherlayer-telemetry-hud",
-        name: "Telemetry HUD",
-        capability: "Telemetry",
-        description: "Lightweight frame-time graph and memory readout.",
-        repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Telemetry",
-        published: false,
-        status: "coming_soon",
-        version: null,
-        downloadUrl: null,
-        sha256: null,
-      },
-      {
-        id: "anotherlayer-input-mapper",
-        name: "Input Mapper",
-        capability: "Input",
-        description: "Custom controller profiles and dead-zone tuning.",
-        repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Input",
-        published: false,
-        status: "coming_soon",
-        version: null,
-        downloadUrl: null,
-        sha256: null,
-      },
-      {
-        id: "anotherlayer-upscaler-hook",
-        name: "Upscaler Hook",
-        capability: "Upscaler",
-        description: "Connect optional open-source image scaling backends.",
-        repoUrl: "https://github.com/Androtim/AnotherLayer-Plugin-Upscaler",
-        published: false,
-        status: "coming_soon",
-        version: null,
-        downloadUrl: null,
-        sha256: null,
-      },
-    ],
+    officialPlugins: DEFAULT_OFFICIAL_PLUGINS.map((p) => ({ ...p })),
     source: "offline_fallback",
   },
   catalogRefreshing: false,
@@ -222,6 +183,7 @@ export const INITIAL_STATE: AppState = {
     language: "English",
     coreBuildLabel: "Public Alpha · Build 2",
     alRunPath: "al-run",
+    layerBenchPath: "",
     reportsDir: "reports/",
     pluginsDir: "plugins/",
     alwaysSafeMode: false,
@@ -264,7 +226,7 @@ class Store {
     this.toastTimer = window.setTimeout(() => {
       this.state = { ...this.state, toastMessage: "" };
       this.emit();
-    }, 3200);
+    }, 3400);
   }
 
   private emit(): void {

@@ -4,8 +4,11 @@ import type {
   AppProfile,
   BannerItem,
   BannerSeverity,
+  DetectedTools,
   HardwareStatus,
+  InstallAndHardwarePayload,
   InstalledPlugin,
+  InstallProgress,
   LauncherSettings,
   OfficialPluginEntry,
   ReleaseInfo,
@@ -14,6 +17,8 @@ import type {
   TestKind,
   UpdateCheckResult,
 } from "./types";
+
+export const LAUNCHER_VERSION = "0.1.2";
 
 export const REPO_URLS = {
   anotherLayer: "https://github.com/Androtim/AnotherLayer",
@@ -28,6 +33,17 @@ export const REPO_URLS = {
 
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/**
+ * Browser-only preview mock data is strictly disabled inside the real Tauri desktop app.
+ */
+function isPreviewMode(): boolean {
+  return !isTauri();
+}
+
+function previewParams(): URLSearchParams {
+  return new URLSearchParams(typeof window !== "undefined" ? window.location.search : "");
 }
 
 const DEMO_PLUGINS: InstalledPlugin[] = [
@@ -106,10 +122,10 @@ const DEMO_CATALOG: RemoteCatalog = {
       notes: "Public Alpha Build 2 with LayerBench v0.4.1 support.",
     },
     launcher: {
-      version: "0.1.1-alpha.1",
-      tag: "v0.1.1-alpha.1",
+      version: LAUNCHER_VERSION,
+      tag: `v${LAUNCHER_VERSION}`,
       releaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases",
-      notes: "Adds live remote banners and plugin catalog sync.",
+      notes: "Adds 1-click SHA-256 verified installs and fixes Windows live banner sync.",
     },
     layerbench: {
       version: "0.4.1",
@@ -283,9 +299,47 @@ export const api = {
     if (isTauri()) {
       return invoke<HardwareStatus>("get_hardware_status");
     }
-    const params = new URLSearchParams(window.location.search);
+    if (!isPreviewMode()) {
+      return {
+        gpuName: "AnotherLayer core (al-run) not installed yet",
+        vramGbLabel: "",
+        vendor: "Unknown",
+        vulkanVersion: "Not checked",
+        vulkanOk: false,
+        driverWarning: false,
+        driverUrl: REPO_URLS.anotherLayerReleases,
+        driverLinkLabel: "Get AnotherLayer al-run",
+        alRunAvailable: false,
+        alRunPath: null,
+        layerBenchFound: false,
+        layerBenchPath: null,
+        probeComplete: true,
+      };
+    }
+
+    const params = previewParams();
+    const isFresh = params.get("state") === "fresh" || params.get("no_al_run") === "1";
     const warn = params.get("hw") === "warn";
-    const missingBench = params.get("missing_bench") === "1";
+    const missingBench = isFresh || params.get("missing_bench") === "1";
+
+    if (isFresh) {
+      return {
+        gpuName: "AnotherLayer core (al-run) not installed yet",
+        vramGbLabel: "",
+        vendor: "Unknown",
+        vulkanVersion: "Not checked",
+        vulkanOk: false,
+        driverWarning: false,
+        driverUrl: REPO_URLS.anotherLayerReleases,
+        driverLinkLabel: "Get AnotherLayer al-run",
+        alRunAvailable: false,
+        alRunPath: null,
+        layerBenchFound: false,
+        layerBenchPath: null,
+        probeComplete: true,
+      };
+    }
+
     return {
       gpuName: "Intel Arc B580",
       vramGbLabel: "12 GB",
@@ -296,9 +350,194 @@ export const api = {
       driverUrl: "https://www.intel.com/content/www/us/en/download-center/home.html",
       driverLinkLabel: "Official Intel driver page",
       alRunAvailable: true,
+      alRunPath: "C:\\Users\\Demo\\AppData\\Local\\dev.anotherlayer.launcher\\bin\\anotherlayer\\al-run.exe",
       layerBenchFound: !missingBench,
-      layerBenchPath: missingBench ? null : "LayerBench.exe",
+      layerBenchPath: missingBench
+        ? null
+        : "C:\\Users\\Demo\\AppData\\Local\\dev.anotherlayer.launcher\\bin\\layerbench\\LayerBench.exe",
+      probeComplete: true,
     };
+  },
+
+  async detectInstalledTools(): Promise<DetectedTools> {
+    if (isTauri()) {
+      return invoke<DetectedTools>("detect_installed_tools");
+    }
+    const params = previewParams();
+    const isFresh = params.get("state") === "fresh" || params.get("no_al_run") === "1";
+    const missingBench = isFresh || params.get("missing_bench") === "1";
+    return {
+      alRunFound: !isFresh,
+      alRunPath: isFresh
+        ? null
+        : "C:\\Users\\Demo\\AppData\\Local\\dev.anotherlayer.launcher\\bin\\anotherlayer\\al-run.exe",
+      alRunManaged: !isFresh,
+      layerBenchFound: !missingBench,
+      layerBenchPath: missingBench
+        ? null
+        : "C:\\Users\\Demo\\AppData\\Local\\dev.anotherlayer.launcher\\bin\\layerbench\\LayerBench.exe",
+      layerBenchManaged: !missingBench,
+      binDir: "C:\\Users\\Demo\\AppData\\Local\\dev.anotherlayer.launcher\\bin",
+    };
+  },
+
+  async installAnotherLayerCore(
+    onProgress: (p: InstallProgress) => void
+  ): Promise<InstallAndHardwarePayload> {
+    if (isTauri()) {
+      const unlisten = await listen<InstallProgress>("install-progress", (event) => {
+        if (event.payload.tool === "anotherlayer") {
+          onProgress(event.payload);
+        }
+      });
+      try {
+        return await invoke<InstallAndHardwarePayload>("install_anotherlayer_core");
+      } finally {
+        unlisten();
+      }
+    }
+
+    const steps: InstallProgress[] = [
+      { tool: "anotherlayer", stage: "metadata", percent: 15, message: "Checking latest AnotherLayer release on GitHub..." },
+      { tool: "anotherlayer", stage: "checksum", percent: 35, message: "Fetching SHA-256 checksums for build-2..." },
+      { tool: "anotherlayer", stage: "download", percent: 70, message: "Downloading AnotherLayer-build-2-windows-x86_64.zip..." },
+      { tool: "anotherlayer", stage: "extract", percent: 90, message: "SHA-256 verified. Extracting files..." },
+      { tool: "anotherlayer", stage: "done", percent: 100, message: "AnotherLayer (build-2) ready!" },
+    ];
+    for (const s of steps) {
+      onProgress(s);
+      await new Promise((r) => window.setTimeout(r, 120));
+    }
+    const alPath = "C:\\Users\\Demo\\AppData\\Local\\dev.anotherlayer.launcher\\bin\\anotherlayer\\al-run.exe";
+    return {
+      install: {
+        tool: "anotherlayer",
+        version: "AnotherLayer Build 2 (Public Alpha)",
+        tag: "build-2",
+        installedPath: alPath,
+        sha256Verified: true,
+        sha256: "c9285bded180a4d1222ed85b6662ae98a4a02ccbc8a22403f1d5b7ec2821fe00",
+        assetName: "AnotherLayer-build-2-windows-x86_64.zip",
+      },
+      hardware: {
+        gpuName: "Intel Arc B580",
+        vramGbLabel: "12 GB",
+        vendor: "Intel",
+        vulkanVersion: "1.4.364",
+        vulkanOk: true,
+        driverWarning: false,
+        driverUrl: "https://www.intel.com/content/www/us/en/download-center/home.html",
+        driverLinkLabel: "Official Intel driver page",
+        alRunAvailable: true,
+        alRunPath: alPath,
+        layerBenchFound: false,
+        layerBenchPath: null,
+        probeComplete: true,
+      },
+      tools: {
+        alRunFound: true,
+        alRunPath: alPath,
+        alRunManaged: true,
+        layerBenchFound: false,
+        layerBenchPath: null,
+        layerBenchManaged: false,
+        binDir: "C:\\Users\\Demo\\AppData\\Local\\dev.anotherlayer.launcher\\bin",
+      },
+      settings: {
+        theme: "light",
+        language: "English",
+        coreBuildLabel: "Public Alpha · Build 2",
+        alRunPath: alPath,
+        layerBenchPath: "",
+        reportsDir: "reports/",
+        pluginsDir: "plugins/",
+        alwaysSafeMode: false,
+        shareAnonymousStats: false,
+      },
+    };
+  },
+
+  async installLayerBench(
+    onProgress: (p: InstallProgress) => void
+  ): Promise<InstallAndHardwarePayload> {
+    if (isTauri()) {
+      const unlisten = await listen<InstallProgress>("install-progress", (event) => {
+        if (event.payload.tool === "layerbench") {
+          onProgress(event.payload);
+        }
+      });
+      try {
+        return await invoke<InstallAndHardwarePayload>("install_layerbench");
+      } finally {
+        unlisten();
+      }
+    }
+
+    const steps: InstallProgress[] = [
+      { tool: "layerbench", stage: "metadata", percent: 20, message: "Checking latest LayerBench release on GitHub..." },
+      { tool: "layerbench", stage: "download", percent: 65, message: "Downloading LayerBench-v0.4.1-windows-x86_64.zip..." },
+      { tool: "layerbench", stage: "extract", percent: 90, message: "SHA-256 verified. Extracting files..." },
+      { tool: "layerbench", stage: "done", percent: 100, message: "LayerBench (v0.4.1) ready!" },
+    ];
+    for (const s of steps) {
+      onProgress(s);
+      await new Promise((r) => window.setTimeout(r, 120));
+    }
+    const lbPath = "C:\\Users\\Demo\\AppData\\Local\\dev.anotherlayer.launcher\\bin\\layerbench\\LayerBench.exe";
+    const alPath = "C:\\Users\\Demo\\AppData\\Local\\dev.anotherlayer.launcher\\bin\\anotherlayer\\al-run.exe";
+    return {
+      install: {
+        tool: "layerbench",
+        version: "LayerBench v0.4.1",
+        tag: "v0.4.1",
+        installedPath: lbPath,
+        sha256Verified: true,
+        sha256: "aefc41472d9541d419cabd8c348c30c50447eaa02d5aeb2a2ec330e6e87f3a28",
+        assetName: "LayerBench-v0.4.1-windows-x86_64.zip",
+      },
+      hardware: {
+        gpuName: "Intel Arc B580",
+        vramGbLabel: "12 GB",
+        vendor: "Intel",
+        vulkanVersion: "1.4.364",
+        vulkanOk: true,
+        driverWarning: false,
+        driverUrl: "https://www.intel.com/content/www/us/en/download-center/home.html",
+        driverLinkLabel: "Official Intel driver page",
+        alRunAvailable: true,
+        alRunPath: alPath,
+        layerBenchFound: true,
+        layerBenchPath: lbPath,
+        probeComplete: true,
+      },
+      tools: {
+        alRunFound: true,
+        alRunPath: alPath,
+        alRunManaged: true,
+        layerBenchFound: true,
+        layerBenchPath: lbPath,
+        layerBenchManaged: true,
+        binDir: "C:\\Users\\Demo\\AppData\\Local\\dev.anotherlayer.launcher\\bin",
+      },
+      settings: {
+        theme: "light",
+        language: "English",
+        coreBuildLabel: "Public Alpha · Build 2",
+        alRunPath: alPath,
+        layerBenchPath: lbPath,
+        reportsDir: "reports/",
+        pluginsDir: "plugins/",
+        alwaysSafeMode: false,
+        shareAnonymousStats: false,
+      },
+    };
+  },
+
+  async locateAlRun(): Promise<string | null> {
+    if (isTauri()) {
+      return invoke<string | null>("locate_al_run");
+    }
+    return null;
   },
 
   async locateLayerBench(): Promise<string | null> {
@@ -412,6 +651,9 @@ export const api = {
     if (isTauri()) {
       return invoke<InstalledPlugin[]>("list_plugins");
     }
+    if (previewParams().get("state") === "fresh") {
+      return [];
+    }
     return demoPluginsState.map((p) => ({ ...p }));
   },
 
@@ -463,6 +705,9 @@ export const api = {
     if (isTauri()) {
       return invoke<ReportEntry[]>("list_reports");
     }
+    if (previewParams().get("state") === "fresh") {
+      return [];
+    }
     return [...demoReportsState];
   },
 
@@ -498,9 +743,10 @@ export const api = {
       const raw = await invoke<WireRemoteCatalog>("fetch_remote_catalog");
       return mapWireCatalog(raw);
     }
+    const hideBanner = previewParams().get("no_banner") === "1";
     return {
       ...DEMO_CATALOG,
-      banners: DEMO_CATALOG.banners.map((b) => ({ ...b })),
+      banners: hideBanner ? [] : DEMO_CATALOG.banners.map((b) => ({ ...b })),
       officialPlugins: DEMO_CATALOG.officialPlugins.map((p) => ({ ...p })),
     };
   },
@@ -511,12 +757,12 @@ export const api = {
     }
     return {
       upToDate: true,
-      currentLabel: "Launcher v0.1.1 · Public Alpha · Build 2",
-      latestLabel: "v0.1.1 / Build 2",
+      currentLabel: `Launcher v${LAUNCHER_VERSION} · Public Alpha · Build 2`,
+      latestLabel: `v${LAUNCHER_VERSION} / Build 2`,
       releaseUrl: REPO_URLS.anotherLayerReleases,
       note: "Both Launcher and AnotherLayer core match the latest release. Updates never install silently.",
       launcherUpToDate: true,
-      launcherCurrentVersion: "0.1.1",
+      launcherCurrentVersion: LAUNCHER_VERSION,
       launcherLatestVersion: DEMO_CATALOG.latest.launcher.version,
       launcherReleaseUrl: DEMO_CATALOG.latest.launcher.releaseUrl,
       coreUpToDate: true,

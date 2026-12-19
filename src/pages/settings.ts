@@ -1,13 +1,23 @@
-import { api } from "../api";
+import { api, LAUNCHER_VERSION } from "../api";
 import { hasDismissedBanners, resetDismissedBanners } from "../components/banners";
+import {
+  locateAlRunAndRefresh,
+  locateLayerBenchAndRefresh,
+  startCoreInstall,
+  startLayerBenchInstall,
+} from "../components/install";
 import { iconSvg } from "../icons";
 import { store } from "../state";
 import type { LauncherSettings, ThemePreference } from "../types";
 import { esc } from "../utils/html";
 
 export function renderSettingsPage(): string {
-  const { settings, updateCheck } = store.get();
+  const { settings, updateCheck, hardware, tools, catalog, installState } = store.get();
   const dismissedAny = hasDismissedBanners();
+  const alBusy = installState.activeTool === "anotherlayer";
+  const lbBusy = installState.activeTool === "layerbench";
+  const anyBusy = installState.activeTool !== null;
+  const lbVersion = catalog.latest.layerbench.version || "0.4.1";
 
   return `
     <div class="page-inner settings-compact">
@@ -48,7 +58,7 @@ export function renderSettingsPage(): string {
           ${iconSvg("cube")}
           <div class="row-copy">
             <b>AnotherLayer core · Build 2</b>
-            <p>Launcher v0.1.1 · Updates require your approval and SHA-256 verification. Never silent.</p>
+            <p>Launcher v${LAUNCHER_VERSION} · Updates require your approval and SHA-256 verification. Never silent.</p>
           </div>
           <button type="button" data-action="check-updates">Check for updates</button>
         </div>
@@ -94,8 +104,60 @@ export function renderSettingsPage(): string {
         }
       </div>
 
-      <h2 class="section-title">Core paths</h2>
+      <h2 class="section-title">Core tools & paths</h2>
       <div class="panel">
+        <div class="row row-wrap">
+          ${iconSvg("run")}
+          <div class="row-copy">
+            <div class="flex" style="gap: 8px;">
+              <b>AnotherLayer core (al-run)</b>
+              <span class="badge ${hardware.alRunAvailable ? "badge-ok" : "badge-muted"}">
+                ${hardware.alRunAvailable ? "Installed" : "Not installed"}
+              </span>
+            </div>
+            <p class="mono-file">${esc(tools?.alRunPath || settings.alRunPath || "al-run")}</p>
+            ${
+              alBusy
+                ? `<progress class="inline-progress" max="100" value="${installState.percent}"></progress>
+                   <p>${esc(installState.message)}</p>`
+                : ""
+            }
+          </div>
+          <div class="flex">
+            <button type="button" class="btn-sm btn-primary" data-action="settings-install-core" ${anyBusy ? "disabled" : ""}>
+              ${alBusy ? `Installing (${installState.percent}%)` : hardware.alRunAvailable ? "Update / Reinstall" : "Install Latest"}
+            </button>
+            <button type="button" class="btn-sm" data-action="settings-locate-core" ${alBusy ? "disabled" : ""}>
+              Locate...
+            </button>
+          </div>
+        </div>
+        <div class="row row-wrap">
+          ${iconSvg("cube")}
+          <div class="row-copy">
+            <div class="flex" style="gap: 8px;">
+              <b>LayerBench v${esc(lbVersion)}</b>
+              <span class="badge ${hardware.layerBenchFound ? "badge-ok" : "badge-muted"}">
+                ${hardware.layerBenchFound ? "Installed" : "Not installed"}
+              </span>
+            </div>
+            <p class="mono-file">${esc(tools?.layerBenchPath || settings.layerBenchPath || "Not set")}</p>
+            ${
+              lbBusy
+                ? `<progress class="inline-progress" max="100" value="${installState.percent}"></progress>
+                   <p>${esc(installState.message)}</p>`
+                : ""
+            }
+          </div>
+          <div class="flex">
+            <button type="button" class="btn-sm btn-primary" data-action="settings-install-layerbench" ${anyBusy ? "disabled" : ""}>
+              ${lbBusy ? `Installing (${installState.percent}%)` : hardware.layerBenchFound ? "Update / Reinstall" : `Install v${esc(lbVersion)}`}
+            </button>
+            <button type="button" class="btn-sm" data-action="settings-locate-layerbench" ${lbBusy ? "disabled" : ""}>
+              Locate...
+            </button>
+          </div>
+        </div>
         <div class="row">
           ${iconSvg("run")}
           <div class="row-copy">
@@ -106,7 +168,7 @@ export function renderSettingsPage(): string {
             type="text"
             aria-label="al-run binary path"
             value="${esc(settings.alRunPath)}"
-            style="width: 260px;"
+            style="width: min(360px, 42vw);"
           />
         </div>
         <div class="row">
@@ -119,7 +181,7 @@ export function renderSettingsPage(): string {
             type="text"
             aria-label="reports folder"
             value="${esc(settings.reportsDir)}"
-            style="width: 260px;"
+            style="width: min(360px, 42vw);"
           />
         </div>
         <div class="row">
@@ -132,7 +194,7 @@ export function renderSettingsPage(): string {
             type="text"
             aria-label="plugins folder"
             value="${esc(settings.pluginsDir)}"
-            style="width: 260px;"
+            style="width: min(360px, 42vw);"
           />
         </div>
       </div>
@@ -200,6 +262,22 @@ export function bindSettingsEvents(root: HTMLElement): void {
   root.querySelector('[data-action="reset-banners"]')?.addEventListener("click", () => {
     resetDismissedBanners();
     store.showToast("Dismissed banners restored");
+  });
+
+  root.querySelector('[data-action="settings-install-core"]')?.addEventListener("click", () => {
+    void startCoreInstall();
+  });
+
+  root.querySelector('[data-action="settings-locate-core"]')?.addEventListener("click", () => {
+    void locateAlRunAndRefresh();
+  });
+
+  root.querySelector('[data-action="settings-install-layerbench"]')?.addEventListener("click", () => {
+    void startLayerBenchInstall();
+  });
+
+  root.querySelector('[data-action="settings-locate-layerbench"]')?.addEventListener("click", () => {
+    void locateLayerBenchAndRefresh();
   });
 
   root.querySelector<HTMLInputElement>("#setting-al-run")?.addEventListener("input", (e) => {

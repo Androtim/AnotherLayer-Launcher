@@ -1,5 +1,7 @@
 pub mod catalog;
 pub mod hardware;
+pub mod http;
+pub mod installer;
 pub mod plugins;
 pub mod profiles;
 pub mod reports;
@@ -10,6 +12,7 @@ pub mod updater;
 mod desktop_app {
     use crate::catalog::{self, RemoteCatalog};
     use crate::hardware::{self, HardwareStatus};
+    use crate::installer::{self, DetectedTools, InstallResult};
     use crate::plugins::{self, InstalledPlugin, RepoValidationResult};
     use crate::profiles::{self, LauncherSettings};
     use crate::reports::{self, ReportEntry};
@@ -27,6 +30,7 @@ mod desktop_app {
         tracker: ProcessTracker,
         settings: Mutex<LauncherSettings>,
         config_dir: PathBuf,
+        bin_dir: PathBuf,
     }
 
     #[derive(Clone, Serialize)]
@@ -46,6 +50,15 @@ mod desktop_app {
         report_file: Option<String>,
     }
 
+    #[derive(Clone, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct InstallAndHardwarePayload {
+        install: InstallResult,
+        hardware: HardwareStatus,
+        tools: DetectedTools,
+        settings: LauncherSettings,
+    }
+
     fn settings_file(state: &LauncherState) -> PathBuf {
         state.config_dir.join("settings.json")
     }
@@ -58,18 +71,179 @@ mod desktop_app {
         state.settings.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
-    #[tauri::command]
-    fn get_hardware_status(state: State<'_, LauncherState>) -> HardwareStatus {
-        let cfg = current_settings(&state);
-        hardware::probe_hardware(&cfg.al_run_path, None)
+    fn effective_al_run_path(cfg: &LauncherSettings, bin_dir: &std::path::Path) -> String {
+        let detected = installer::detect_tools(
+            bin_dir,
+            &cfg.al_run_path,
+            if cfg.layer_bench_path.trim().is_empty() {
+                None
+            } else {
+                Some(cfg.layer_bench_path.as_str())
+            },
+        );
+        detected
+            .al_run_path
+            .unwrap_or_else(|| cfg.al_run_path.clone())
     }
 
     #[tauri::command]
-    fn locate_layerbench() -> Option<String> {
-        rfd::FileDialog::new()
+    fn get_hardware_status(state: State<'_, LauncherState>) -> HardwareStatus {
+        let cfg = current_settings(&state);
+        let lb_opt = if cfg.layer_bench_path.trim().is_empty() {
+            None
+        } else {
+            Some(cfg.layer_bench_path.as_str())
+        };
+        hardware::probe_hardware_with_bin_dir(&cfg.al_run_path, lb_opt, Some(&state.bin_dir))
+    }
+
+    #[tauri::command]
+    fn detect_installed_tools(state: State<'_, LauncherState>) -> DetectedTools {
+        let cfg = current_settings(&state);
+        let lb_opt = if cfg.layer_bench_path.trim().is_empty() {
+            None
+        } else {
+            Some(cfg.layer_bench_path.as_str())
+        };
+        installer::detect_tools(&state.bin_dir, &cfg.al_run_path, lb_opt)
+    }
+
+    #[tauri::command]
+    async fn install_anotherlayer_core(
+        app: AppHandle,
+        state: State<'_, LauncherState>,
+    ) -> Result<InstallAndHardwarePayload, String> {
+        let bin_dir = state.bin_dir.clone();
+        let cfg_file = settings_file(&state);
+        let mut cfg = current_settings(&state);
+        let app_for_emit = app.clone();
+        let bin_dir_for_work = bin_dir.clone();
+
+        let install = tauri::async_runtime::spawn_blocking(move || {
+            let fallback_tag = catalog::fetch_catalog_checked(catalog::DEFAULT_CATALOG_URL)
+                .ok()
+                .map(|c| c.latest.core.tag);
+            installer::install_tool_from_repo(
+                "anotherlayer",
+                "AnotherLayer",
+                installer::ANOTHERLAYER_REPO,
+                fallback_tag.as_deref().or(Some("build-2")),
+                installer::al_run_binary_names(),
+                &bin_dir_for_work,
+                |progress| {
+                    let _ = app_for_emit.emit("install-progress", progress);
+                },
+            )
+        })
+        .await
+        .map_err(|e| format!("installer task failed: {e}"))??;
+
+        cfg.al_run_path = install.installed_path.clone();
+        profiles::save_settings(&cfg_file, &cfg)?;
+        if let Ok(mut guard) = state.settings.lock() {
+            *guard = cfg.clone();
+        }
+
+        let lb_opt = if cfg.layer_bench_path.trim().is_empty() {
+            None
+        } else {
+            Some(cfg.layer_bench_path.as_str())
+        };
+        let hardware =
+            hardware::probe_hardware_with_bin_dir(&cfg.al_run_path, lb_opt, Some(&bin_dir));
+        let tools = installer::detect_tools(&bin_dir, &cfg.al_run_path, lb_opt);
+
+        Ok(InstallAndHardwarePayload {
+            install,
+            hardware,
+            tools,
+            settings: cfg,
+        })
+    }
+
+    #[tauri::command]
+    async fn install_layerbench(
+        app: AppHandle,
+        state: State<'_, LauncherState>,
+    ) -> Result<InstallAndHardwarePayload, String> {
+        let bin_dir = state.bin_dir.clone();
+        let cfg_file = settings_file(&state);
+        let mut cfg = current_settings(&state);
+        let app_for_emit = app.clone();
+        let bin_dir_for_work = bin_dir.clone();
+
+        let install = tauri::async_runtime::spawn_blocking(move || {
+            let fallback_tag = catalog::fetch_catalog_checked(catalog::DEFAULT_CATALOG_URL)
+                .ok()
+                .map(|c| c.latest.layerbench.tag);
+            installer::install_tool_from_repo(
+                "layerbench",
+                "LayerBench",
+                installer::LAYERBENCH_REPO,
+                fallback_tag.as_deref().or(Some("v0.4.1")),
+                installer::layerbench_binary_names(),
+                &bin_dir_for_work,
+                |progress| {
+                    let _ = app_for_emit.emit("install-progress", progress);
+                },
+            )
+        })
+        .await
+        .map_err(|e| format!("installer task failed: {e}"))??;
+
+        cfg.layer_bench_path = install.installed_path.clone();
+        profiles::save_settings(&cfg_file, &cfg)?;
+        if let Ok(mut guard) = state.settings.lock() {
+            *guard = cfg.clone();
+        }
+
+        let hardware = hardware::probe_hardware_with_bin_dir(
+            &cfg.al_run_path,
+            Some(cfg.layer_bench_path.as_str()),
+            Some(&bin_dir),
+        );
+        let tools = installer::detect_tools(
+            &bin_dir,
+            &cfg.al_run_path,
+            Some(cfg.layer_bench_path.as_str()),
+        );
+
+        Ok(InstallAndHardwarePayload {
+            install,
+            hardware,
+            tools,
+            settings: cfg,
+        })
+    }
+
+    #[tauri::command]
+    fn locate_al_run(state: State<'_, LauncherState>) -> Option<String> {
+        let picked = rfd::FileDialog::new()
             .add_filter("Executable", &["exe", ""])
             .pick_file()
-            .map(|p| p.display().to_string())
+            .map(|p| p.display().to_string())?;
+        let mut cfg = current_settings(&state);
+        cfg.al_run_path = picked.clone();
+        let _ = profiles::save_settings(&settings_file(&state), &cfg);
+        if let Ok(mut guard) = state.settings.lock() {
+            *guard = cfg;
+        }
+        Some(picked)
+    }
+
+    #[tauri::command]
+    fn locate_layerbench(state: State<'_, LauncherState>) -> Option<String> {
+        let picked = rfd::FileDialog::new()
+            .add_filter("Executable", &["exe", ""])
+            .pick_file()
+            .map(|p| p.display().to_string())?;
+        let mut cfg = current_settings(&state);
+        cfg.layer_bench_path = picked.clone();
+        let _ = profiles::save_settings(&settings_file(&state), &cfg);
+        if let Ok(mut guard) = state.settings.lock() {
+            *guard = cfg;
+        }
+        Some(picked)
     }
 
     #[tauri::command]
@@ -81,7 +255,7 @@ mod desktop_app {
         let cfg = current_settings(&state);
         let args = runner::build_test_args(&kind)?;
         let tracker = state.tracker.clone();
-        let al_run = cfg.al_run_path.clone();
+        let al_run = effective_al_run_path(&cfg, &state.bin_dir);
 
         std::thread::spawn(move || {
             let mut child = match tracker.spawn_piped(&al_run, &args) {
@@ -193,13 +367,14 @@ mod desktop_app {
             &cfg.plugins_dir,
         )?;
 
-        let mut cmd = Command::new(&cfg.al_run_path);
+        let al_run = effective_al_run_path(&cfg, &state.bin_dir);
+        let mut cmd = Command::new(&al_run);
         cmd.args(&built.args);
         for (k, v) in &built.env {
             cmd.env(k, v);
         }
         cmd.spawn()
-            .map_err(|e| format!("failed launching `{}`: {e}", cfg.al_run_path))?;
+            .map_err(|e| format!("failed launching `{al_run}`: {e}"))?;
 
         Ok(format!(
             "Launched `{}` ({}).",
@@ -324,18 +499,31 @@ mod desktop_app {
     }
 
     #[tauri::command]
-    fn fetch_remote_catalog() -> RemoteCatalog {
-        catalog::fetch_catalog()
+    async fn fetch_remote_catalog() -> RemoteCatalog {
+        tauri::async_runtime::spawn_blocking(catalog::fetch_catalog)
+            .await
+            .unwrap_or_else(|_| catalog::default_offline_catalog())
     }
 
     #[tauri::command]
-    fn check_for_updates() -> UpdateCheckResult {
-        let remote = catalog::fetch_catalog();
-        updater::evaluate_catalog_updates(
-            &remote,
-            catalog::CURRENT_LAUNCHER_VERSION,
-            updater::CURRENT_BUILD_TAG,
-        )
+    async fn check_for_updates() -> UpdateCheckResult {
+        tauri::async_runtime::spawn_blocking(|| {
+            let remote = catalog::fetch_catalog();
+            updater::evaluate_catalog_updates(
+                &remote,
+                catalog::CURRENT_LAUNCHER_VERSION,
+                updater::CURRENT_BUILD_TAG,
+            )
+        })
+        .await
+        .unwrap_or_else(|_| {
+            let fallback = catalog::default_offline_catalog();
+            updater::evaluate_catalog_updates(
+                &fallback,
+                catalog::CURRENT_LAUNCHER_VERSION,
+                updater::CURRENT_BUILD_TAG,
+            )
+        })
     }
 
     #[tauri::command]
@@ -373,16 +561,26 @@ mod desktop_app {
                     .path()
                     .app_config_dir()
                     .unwrap_or_else(|_| PathBuf::from("."));
+                let data_dir = app
+                    .path()
+                    .app_local_data_dir()
+                    .unwrap_or_else(|_| config_dir.clone());
+                let bin_dir = installer::resolve_bin_dir(&data_dir);
                 let initial = profiles::load_settings(&config_dir.join("settings.json"));
                 app.manage(LauncherState {
                     tracker: ProcessTracker::new(),
                     settings: Mutex::new(initial),
                     config_dir,
+                    bin_dir,
                 });
                 Ok(())
             })
             .invoke_handler(tauri::generate_handler![
                 get_hardware_status,
+                detect_installed_tools,
+                install_anotherlayer_core,
+                install_layerbench,
+                locate_al_run,
                 locate_layerbench,
                 start_test,
                 cancel_test,

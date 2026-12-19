@@ -2,7 +2,7 @@
 
 Standalone Tauri v2 desktop companion for [AnotherLayer](https://github.com/Androtim/AnotherLayer) and [LayerBench](https://github.com/Androtim/LayerBench) on Windows and Linux.
 
-> **Public Alpha (`v0.1.1`):** Prebuilt preview installers are published on [Releases](https://github.com/Androtim/AnotherLayer-Launcher/releases). The launcher itself is intentionally barebones; optional extras live in separate opt-in plugins.
+> **Public Alpha (`v0.1.2`):** Prebuilt preview installers are published on [Releases](https://github.com/Androtim/AnotherLayer-Launcher/releases). The launcher itself is intentionally barebones; optional extras live in separate opt-in plugins.
 
 > **How this project is built:** AnotherLayer Launcher is human-directed and developed with AI coding agents, backed by human review, community contributions, automated Windows and Linux builds, and visual UI verification.
 
@@ -25,9 +25,8 @@ Standalone Tauri v2 desktop companion for [AnotherLayer](https://github.com/Andr
 ## Quick Start
 
 1. Download the latest installer from [Releases](https://github.com/Androtim/AnotherLayer-Launcher/releases) (`.exe` / `.msi` on Windows, `.AppImage` / `.deb` on Linux).
-2. Download `al-run` from [AnotherLayer Releases](https://github.com/Androtim/AnotherLayer/releases) (and optionally `LayerBench.exe` from [LayerBench Releases](https://github.com/Androtim/LayerBench/releases)).
-3. Open **Settings -> Core paths** and point `al-run binary path` to your downloaded `al-run` binary.
-4. Go to **Tests** and click **Quick Check**.
+2. Click **Install Latest AnotherLayer** on the **Tests** screen (or **Settings -> Core tools & paths**) to download the latest `al-run` release with SHA-256 verification. You can also install **LayerBench** in one click or click **Locate...** to point at an existing file.
+3. Click **Quick Check** to run your first hardware report.
 
 ## Project Layout
 

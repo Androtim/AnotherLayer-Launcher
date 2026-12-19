@@ -16,8 +16,51 @@ export interface HardwareStatus {
   driverUrl: string;
   driverLinkLabel: string;
   alRunAvailable: boolean;
+  alRunPath: string | null;
   layerBenchFound: boolean;
   layerBenchPath: string | null;
+  probeComplete: boolean;
+}
+
+export interface DetectedTools {
+  alRunFound: boolean;
+  alRunPath: string | null;
+  alRunManaged: boolean;
+  layerBenchFound: boolean;
+  layerBenchPath: string | null;
+  layerBenchManaged: boolean;
+  binDir: string;
+}
+
+export interface InstallProgress {
+  tool: string;
+  stage: string;
+  percent: number;
+  message: string;
+}
+
+export interface InstallResult {
+  tool: string;
+  version: string;
+  tag: string;
+  installedPath: string;
+  sha256Verified: boolean;
+  sha256: string | null;
+  assetName: string;
+}
+
+export interface InstallAndHardwarePayload {
+  install: InstallResult;
+  hardware: HardwareStatus;
+  tools: DetectedTools;
+  settings: LauncherSettings;
+}
+
+export interface ToolInstallState {
+  activeTool: "anotherlayer" | "layerbench" | null;
+  percent: number;
+  message: string;
+  error: string | null;
 }
 
 export interface TestRunState {
@@ -120,6 +163,7 @@ export interface LauncherSettings {
   language: string;
   coreBuildLabel: string;
   alRunPath: string;
+  layerBenchPath: string;
   reportsDir: string;
   pluginsDir: string;
   alwaysSafeMode: boolean;

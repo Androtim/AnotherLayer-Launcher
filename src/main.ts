@@ -7,7 +7,7 @@ import { api } from "./api";
 import { bindBannerEvents, renderBanners } from "./components/banners";
 import { bindModalEvents, renderModalShell } from "./components/modal";
 import { renderSidebar, resolveDarkMode } from "./components/sidebar";
-import { renderStatusBar } from "./components/statusbar";
+import { bindStatusBarEvents, renderStatusBar } from "./components/statusbar";
 import { bindPluginsEvents, renderPluginsPage } from "./pages/plugins";
 import { bindReportsEvents, renderReportsPage } from "./pages/reports";
 import { bindRunEvents, renderRunPage } from "./pages/run";
@@ -56,13 +56,14 @@ function renderApp(): void {
         ${bannersHtml ? `<div class="page-inner banner-slot">${bannersHtml}</div>` : ""}
         ${pageHtml}
       </main>
-      ${renderStatusBar(state.hardware)}
+      ${renderStatusBar(state.hardware, state.installState)}
     </div>
     <div class="toast" role="status" aria-live="polite">${state.toastMessage}</div>
     ${renderModalShell()}
   `;
 
   bindShellEvents(appRoot);
+  bindStatusBarEvents(appRoot);
   bindModalEvents();
 
   const mainPane = document.getElementById("main-pane");
@@ -142,8 +143,9 @@ async function bootstrap(): Promise<void> {
   renderApp();
 
   try {
-    const [hardware, savedSettings, plugins, reports, profiles] = await Promise.all([
+    const [hardware, tools, savedSettings, plugins, reports, profiles] = await Promise.all([
       api.getHardwareStatus(),
+      api.detectInstalledTools(),
       api.loadSettings(),
       api.listPlugins(),
       api.listReports(),
@@ -152,6 +154,7 @@ async function bootstrap(): Promise<void> {
 
     store.mutate((draft) => {
       draft.hardware = hardware;
+      draft.tools = tools;
       if (savedSettings) {
         draft.settings = {
           ...draft.settings,

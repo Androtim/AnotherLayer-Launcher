@@ -10,6 +10,8 @@ pub struct LauncherSettings {
     pub language: String,
     pub core_build_label: String,
     pub al_run_path: String,
+    #[serde(default)]
+    pub layer_bench_path: String,
     pub reports_dir: String,
     pub plugins_dir: String,
     pub always_safe_mode: bool,
@@ -23,6 +25,7 @@ impl Default for LauncherSettings {
             language: "English".to_owned(),
             core_build_label: "Public Alpha · Build 2".to_owned(),
             al_run_path: "al-run".to_owned(),
+            layer_bench_path: String::new(),
             reports_dir: "reports".to_owned(),
             plugins_dir: "plugins".to_owned(),
             always_safe_mode: false,

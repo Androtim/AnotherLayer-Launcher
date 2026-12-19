@@ -2,7 +2,7 @@ use crate::plugins::{self, OfficialPluginEntry};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::io::Read;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_CATALOG_URL: &str = "https://anotherlayer.dev/launcher/catalog.json";
 pub const CURRENT_LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -487,6 +487,32 @@ pub fn parse_and_filter_catalog(
     ))
 }
 
+/// Performs a read-only GET for the remote catalog and returns a detailed error on failure.
+pub fn fetch_catalog_checked(url: &str) -> Result<RemoteCatalog, String> {
+    if !is_clean_https_url(url) {
+        return Err("catalog URL must be a clean https:// address".to_owned());
+    }
+    let agent = crate::http::build_agent(FETCH_TIMEOUT_SECS)?;
+    let resp = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("catalog request failed: {e}"))?;
+    if resp.status() != 200 {
+        return Err(format!("catalog HTTP status {}", resp.status()));
+    }
+
+    let mut raw = String::new();
+    let mut reader = resp.into_reader().take(MAX_CATALOG_BYTES + 1);
+    reader
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("catalog read failed: {e}"))?;
+    if raw.len() as u64 > MAX_CATALOG_BYTES {
+        return Err("catalog response exceeded maximum size".to_owned());
+    }
+
+    parse_and_filter_catalog(&raw, CURRENT_LAUNCHER_VERSION, current_unix_secs())
+}
+
 /// Performs a read-only GET for the remote catalog with a 5-second timeout and zero telemetry.
 /// Returns `default_offline_catalog()` on any network, HTTP, size, or parse error.
 #[must_use]
@@ -496,29 +522,13 @@ pub fn fetch_catalog() -> RemoteCatalog {
 
 #[must_use]
 pub fn fetch_catalog_from_url(url: &str) -> RemoteCatalog {
-    if !is_clean_https_url(url) {
-        return default_offline_catalog();
+    match fetch_catalog_checked(url) {
+        Ok(cat) => cat,
+        Err(err) => {
+            eprintln!("[catalog] falling back to offline catalog: {err}");
+            default_offline_catalog()
+        }
     }
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(FETCH_TIMEOUT_SECS))
-        .user_agent(&format!("AnotherLayer-Launcher/{CURRENT_LAUNCHER_VERSION}"))
-        .build();
-
-    let Ok(resp) = agent.get(url).call() else {
-        return default_offline_catalog();
-    };
-    if resp.status() != 200 {
-        return default_offline_catalog();
-    }
-
-    let mut raw = String::new();
-    let mut reader = resp.into_reader().take(MAX_CATALOG_BYTES + 1);
-    if reader.read_to_string(&mut raw).is_err() || raw.len() as u64 > MAX_CATALOG_BYTES {
-        return default_offline_catalog();
-    }
-
-    parse_and_filter_catalog(&raw, CURRENT_LAUNCHER_VERSION, current_unix_secs())
-        .unwrap_or_else(|_| default_offline_catalog())
 }
 
 #[cfg(test)]
@@ -733,5 +743,14 @@ mod tests {
         let off = parse_rfc3339_unix_secs("2026-12-18T23:00:00.500+01:00").unwrap();
         assert_eq!(z, off);
         assert!(parse_rfc3339_unix_secs("2026-02-29T00:00:00Z").is_none());
+    }
+
+    #[test]
+    fn live_remote_catalog_fetches_banners() {
+        let cat = fetch_catalog_checked(DEFAULT_CATALOG_URL)
+            .expect("live catalog fetch must succeed with TLS configured");
+        assert_eq!(cat.source, "live");
+        assert!(!cat.banners.is_empty(), "expected at least one live banner");
+        assert!(cat.banners.iter().any(|b| b.enabled));
     }
 }

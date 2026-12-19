@@ -1,6 +1,6 @@
 [package]
 name = "anotherlayer-launcher"
-version = "0.1.1"
+version = "0.1.2"
 description = "Standalone desktop launcher for AnotherLayer and LayerBench"
 authors = ["Timothee Beghin <androtim@anotherlayer.dev>"]
 license = "MIT OR Apache-2.0"
@@ -21,10 +21,14 @@ tauri-build = { version = "2", features = [], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
+tar = "0.4"
 tauri = { version = "2", features = [], optional = true }
 rfd = { version = "0.15", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+native-tls = "0.2"
 ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
 
 [target.'cfg(not(windows))'.dependencies]

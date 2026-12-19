@@ -1,3 +1,4 @@
+use crate::installer;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Command;
@@ -14,8 +15,12 @@ pub struct HardwareStatus {
     pub driver_url: String,
     pub driver_link_label: String,
     pub al_run_available: bool,
+    #[serde(default)]
+    pub al_run_path: Option<String>,
     pub layer_bench_found: bool,
     pub layer_bench_path: Option<String>,
+    #[serde(default)]
+    pub probe_complete: bool,
 }
 
 /// Maps a GPU vendor ID or adapter name to its official vendor driver download page.
@@ -88,8 +93,10 @@ pub fn parse_compat_report_output(
             driver_url: "https://docs.mesa3d.org/drivers.html".to_owned(),
             driver_link_label: "Official driver guide".to_owned(),
             al_run_available,
+            al_run_path: None,
             layer_bench_found: layer_bench_path.is_some(),
             layer_bench_path,
+            probe_complete: true,
         });
     }
 
@@ -133,8 +140,10 @@ pub fn parse_compat_report_output(
         driver_url: driver_url.to_owned(),
         driver_link_label: driver_link_label.to_owned(),
         al_run_available,
+        al_run_path: None,
         layer_bench_found: layer_bench_path.is_some(),
         layer_bench_path,
+        probe_complete: true,
     })
 }
 
@@ -176,33 +185,80 @@ pub fn discover_layerbench(custom_path: Option<&str>) -> Option<String> {
 
 /// Probes hardware by invoking `al-run --compat-report --no-save` if available.
 pub fn probe_hardware(al_run_path: &str, known_layerbench: Option<&str>) -> HardwareStatus {
-    let lb = discover_layerbench(known_layerbench);
-    let output = Command::new(al_run_path)
-        .args(["--compat-report", "--no-save"])
-        .output();
+    probe_hardware_with_bin_dir(al_run_path, known_layerbench, None)
+}
 
-    match output {
-        Ok(out) if out.status.success() => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            if let Ok(parsed) = parse_compat_report_output(&stdout, true, lb.clone()) {
-                return parsed;
+/// Probes hardware using resolved tool locations across configured paths, the launcher `bin/` folder, and `PATH`.
+pub fn probe_hardware_with_bin_dir(
+    al_run_path: &str,
+    known_layerbench: Option<&str>,
+    bin_dir: Option<&Path>,
+) -> HardwareStatus {
+    let detected = bin_dir.map(|dir| installer::detect_tools(dir, al_run_path, known_layerbench));
+    let resolved_al_run = detected
+        .as_ref()
+        .and_then(|d| d.al_run_path.clone())
+        .or_else(|| {
+            let trimmed = al_run_path.trim();
+            if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+                Some(trimmed.to_owned())
+            } else {
+                installer::find_on_path(trimmed)
+            }
+        });
+    let lb = detected
+        .as_ref()
+        .and_then(|d| d.layer_bench_path.clone())
+        .or_else(|| discover_layerbench(known_layerbench));
+
+    if let Some(ref bin_path) = resolved_al_run {
+        let output = Command::new(bin_path)
+            .args(["--compat-report", "--no-save"])
+            .output();
+
+        if let Ok(out) = output {
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if let Ok(mut parsed) = parse_compat_report_output(&stdout, true, lb.clone()) {
+                    parsed.al_run_path = Some(bin_path.clone());
+                    return parsed;
+                }
             }
         }
-        _ => {}
+
+        // `al-run` exists on disk, but the probe output could not be parsed or failed to exit 0.
+        // Do not claim the user's GPU driver is outdated without a real Vulkan version check.
+        return HardwareStatus {
+            gpu_name: "Hardware check did not return Vulkan info".to_owned(),
+            vram_gb_label: "".to_owned(),
+            vendor: "Unknown".to_owned(),
+            vulkan_version: "Not checked".to_owned(),
+            vulkan_ok: false,
+            driver_warning: false,
+            driver_url: "https://github.com/Androtim/AnotherLayer/releases".to_owned(),
+            driver_link_label: "AnotherLayer releases".to_owned(),
+            al_run_available: true,
+            al_run_path: Some(bin_path.clone()),
+            layer_bench_found: lb.is_some(),
+            layer_bench_path: lb,
+            probe_complete: true,
+        };
     }
 
     HardwareStatus {
-        gpu_name: "Hardware probe pending (al-run not in PATH)".to_owned(),
-        vram_gb_label: "Unknown".to_owned(),
+        gpu_name: "AnotherLayer core (al-run) not installed yet".to_owned(),
+        vram_gb_label: "".to_owned(),
         vendor: "Unknown".to_owned(),
         vulkan_version: "Not checked".to_owned(),
         vulkan_ok: false,
-        driver_warning: true,
+        driver_warning: false,
         driver_url: "https://github.com/Androtim/AnotherLayer/releases".to_owned(),
         driver_link_label: "Get AnotherLayer al-run".to_owned(),
         al_run_available: false,
+        al_run_path: None,
         layer_bench_found: lb.is_some(),
         layer_bench_path: lb,
+        probe_complete: true,
     }
 }
 
@@ -259,5 +315,14 @@ AnotherLayer Readiness Report
         let (nv_vendor, nv_url, _) = official_driver_url("0x10de");
         assert_eq!(nv_vendor, "NVIDIA");
         assert!(nv_url.contains("nvidia.com"));
+    }
+
+    #[test]
+    fn missing_al_run_never_shows_driver_warning() {
+        let status = probe_hardware("definitely-missing-al-run-binary-xyz", None);
+        assert!(!status.al_run_available);
+        assert!(!status.driver_warning);
+        assert!(status.probe_complete);
+        assert!(status.gpu_name.contains("not installed"));
     }
 }

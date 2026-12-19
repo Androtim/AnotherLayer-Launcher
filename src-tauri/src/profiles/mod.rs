@@ -34,6 +34,18 @@ impl Default for LauncherSettings {
     }
 }
 
+impl LauncherSettings {
+    // Older settings store the default as "reports". A shortcut can start
+    // the launcher in a directory where the user cannot create files.
+    pub fn resolve_default_reports(&mut self, data_dir: &Path) {
+        if self.reports_dir.trim().is_empty()
+            || Path::new(&self.reports_dir) == Path::new("reports")
+        {
+            self.reports_dir = data_dir.join("reports").display().to_string();
+        }
+    }
+}
+
 #[must_use]
 pub fn default_profiles() -> Vec<AppProfile> {
     vec![
@@ -106,6 +118,22 @@ pub fn save_settings(path: &Path, settings: &LauncherSettings) -> Result<(), Str
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn default_and_saved_reports_use_local_data_but_custom_paths_stay_intact() {
+        let data = std::env::temp_dir().join("Данные Test");
+        let mut settings = LauncherSettings::default();
+        for value in ["reports", "reports/", ""] {
+            settings.reports_dir = value.into();
+            settings.resolve_default_reports(&data);
+            assert_eq!(Path::new(&settings.reports_dir), data.join("reports"));
+        }
+        for value in [Path::new("custom").join("reports"), data.join("other")] {
+            settings.reports_dir = value.display().to_string();
+            settings.resolve_default_reports(&data);
+            assert_eq!(Path::new(&settings.reports_dir), value);
+        }
+    }
 
     #[test]
     fn privacy_stats_default_off_and_roundtrips() {

@@ -1,14 +1,54 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 pub const BENCHMARK_REPORT: &str = "layerbench-report.json";
 
 // Failed checks can also produce a report. A launch error can leave an old one.
-pub fn benchmark_modified(reports_dir: &Path) -> Option<SystemTime> {
+fn benchmark_modified(reports_dir: &Path) -> Option<SystemTime> {
     let path = ensure_report_file_contained(reports_dir, BENCHMARK_REPORT).ok()?;
     fs::metadata(path).ok()?.modified().ok()
+}
+
+// Both launch buttons write the same JSON and PNG. Keep the reservation
+// through the final report read, including when a process is cancelled.
+pub struct BenchmarkRun {
+    busy: Arc<AtomicBool>,
+    dir: PathBuf,
+    previous: Option<SystemTime>,
+}
+
+impl BenchmarkRun {
+    pub fn begin(busy: &Arc<AtomicBool>, dir: &Path) -> Result<Self, String> {
+        if busy.swap(true, Ordering::AcqRel) {
+            return Err(
+                "LayerBench is already running. Wait for it to finish or stop it first.".into(),
+            );
+        }
+        Ok(Self {
+            busy: Arc::clone(busy),
+            dir: dir.to_owned(),
+            previous: benchmark_modified(dir),
+        })
+    }
+
+    pub fn finish(self, done: &mut crate::runner::RunDoneEvent) -> Option<String> {
+        let fresh = benchmark_modified(&self.dir).is_some_and(|time| Some(time) != self.previous);
+        if !fresh && done.exit_code == Some(0) && done.error.is_none() {
+            done.error =
+                Some("LayerBench did not write a new report. See the run log for details.".into());
+        }
+        fresh.then(|| BENCHMARK_REPORT.to_owned())
+    }
+}
+
+impl Drop for BenchmarkRun {
+    fn drop(&mut self) {
+        self.busy.store(false, Ordering::Release);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -134,6 +174,31 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("al_reports_{label}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn benchmark_reservation_covers_both_launchers_and_releases_on_error() {
+        let dir = temp_dir("benchmark");
+        let busy = Arc::default();
+        let failed_start = BenchmarkRun::begin(&busy, &dir).unwrap();
+        assert!(BenchmarkRun::begin(&busy, &dir).is_err());
+        drop(failed_start);
+
+        let run = BenchmarkRun::begin(&busy, &dir).unwrap();
+        let mut done = crate::runner::RunDoneEvent {
+            exit_code: Some(0),
+            error: None,
+            duration_ms: 10,
+        };
+        fs::write(dir.join(BENCHMARK_REPORT), r#"{"overall_pass":true}"#).unwrap();
+        assert_eq!(run.finish(&mut done).as_deref(), Some(BENCHMARK_REPORT));
+        assert!(done.error.is_none());
+
+        let stale = BenchmarkRun::begin(&busy, &dir).unwrap();
+        assert_eq!(stale.finish(&mut done), None);
+        assert!(done.error.unwrap().contains("new report"));
+        assert!(!busy.load(Ordering::Acquire));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

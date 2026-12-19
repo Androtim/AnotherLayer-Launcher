@@ -224,6 +224,9 @@ pub fn prepare_app_launch(
             profile.extra_args = BENCHMARK_ARGS.to_owned();
             return benchmark_dir(reports_dir).map(Some);
         }
+        // Keep relative user paths based at the launcher's working directory.
+        // A managed update replaces the guest's entire installation directory.
+        return Ok(None);
     }
     Ok(resolve_launch_working_dir(&profile.executable_path))
 }
@@ -548,17 +551,32 @@ mod tests {
             assert_eq!(Path::new(&built.env["AL_SHADER_CACHE_DIR"]), absolute);
         }
 
-        let mut saved = crate::profiles::load_profiles(&file).remove(0);
-        saved.extra_args = "--interactive".into();
-        assert!(!saved.is_automatic_benchmark());
+        for extra in ["--interactive", "--auto --out comparison.json"] {
+            let mut saved = crate::profiles::load_profiles(&file).remove(0);
+            saved.extra_args = extra.into();
+            saved.custom_cache_dir = "shader-cache".into();
+            assert!(!saved.is_automatic_benchmark());
+            assert_eq!(
+                prepare_app_launch(&mut saved, guest, &reports).unwrap(),
+                None
+            );
+            let built = build_al_run_command(&saved, false, false, "").unwrap();
+            assert_eq!(
+                built.args,
+                ["--exec", exe.to_str().unwrap(), "--guest-args", extra]
+            );
+            assert_eq!(built.env["AL_SHADER_CACHE_DIR"], "shader-cache");
+        }
+
+        let mut explicit = crate::profiles::load_profiles(&file).remove(0);
+        explicit.executable_path = exe.display().to_string();
+        explicit.extra_args = "--auto --out comparison.json".into();
         assert_eq!(
-            prepare_app_launch(&mut saved, guest, &reports)
+            prepare_app_launch(&mut explicit, guest, &reports)
                 .unwrap()
                 .as_deref(),
             exe.parent()
         );
-        assert_eq!(saved.extra_args, "--interactive");
-        assert_eq!(saved.executable_path, exe.to_str().unwrap());
         std::fs::remove_file(&exe).unwrap();
         assert!(build_test_command("benchmark", &host, guest, &reports).is_err());
         std::fs::remove_dir_all(root).unwrap();

@@ -102,11 +102,13 @@ pub fn al_run_binary_names() -> &'static [&'static str] {
 
 #[must_use]
 pub fn layerbench_binary_names() -> &'static [&'static str] {
-    if cfg!(windows) {
-        &["LayerBench.exe", "layerbench.exe", "LayerBench"]
-    } else {
-        &["LayerBench", "layerbench", "LayerBench.exe"]
-    }
+    &["LayerBench.exe"]
+}
+
+pub(crate) fn is_layerbench_exe(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        && path.is_file()
 }
 
 /// Searches `PATH` for an executable matching `name` (adding `.exe` on Windows if needed).
@@ -220,7 +222,7 @@ pub fn detect_tools(
 
     if let Some(custom_lb) = configured_layerbench {
         let trimmed = custom_lb.trim();
-        if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+        if is_layerbench_exe(Path::new(trimmed)) {
             layer_bench_managed = is_path_inside(Path::new(trimmed), bin_dir);
             layer_bench_path = Some(trimmed.to_owned());
         }
@@ -297,6 +299,11 @@ pub fn select_platform_asset(assets: &[ReleaseAsset], is_windows: bool) -> Optio
                 })
             })
     }
+}
+
+// The core runs on the host. LayerBench runs as a Windows guest on both hosts.
+fn select_tool_asset<'a>(owner_repo: &str, assets: &'a [ReleaseAsset]) -> Option<&'a ReleaseAsset> {
+    select_platform_asset(assets, cfg!(windows) || owner_repo == LAYERBENCH_REPO)
 }
 
 /// Finds a `SHA256SUMS.txt` asset in a release, if published.
@@ -795,7 +802,7 @@ pub fn install_tool_from_repo(
     });
 
     let release = fetch_github_release(owner_repo, fallback_tag)?;
-    let asset = select_platform_asset(&release.assets, cfg!(windows)).ok_or_else(|| {
+    let asset = select_tool_asset(owner_repo, &release.assets).ok_or_else(|| {
         format!(
             "no compatible download found in {owner_repo}@{}",
             release.tag
@@ -987,6 +994,11 @@ c9285bded180a4d1222ed85b6662ae98a4a02ccbc8a22403f1d5b7ec2821fe00  AnotherLayer-b
             Some("LayerBench-v0.4.1-linux-x86_64.tar.gz")
         );
         assert_eq!(
+            select_tool_asset(LAYERBENCH_REPO, &assets).map(|a| a.name.as_str()),
+            Some("LayerBench-v0.4.1-windows-x86_64.zip")
+        );
+        assert!(select_tool_asset(LAYERBENCH_REPO, &assets[..1]).is_none());
+        assert_eq!(
             find_sha256sums_asset(&assets).map(|a| a.name.as_str()),
             Some("SHA256SUMS.txt")
         );
@@ -1060,13 +1072,8 @@ c9285bded180a4d1222ed85b6662ae98a4a02ccbc8a22403f1d5b7ec2821fe00  AnotherLayer-b
         } else {
             "al-run"
         };
-        let lb_name = if cfg!(windows) {
-            "LayerBench.exe"
-        } else {
-            "LayerBench"
-        };
         fs::write(al_dir.join(al_name), b"bin").unwrap();
-        fs::write(lb_dir.join(lb_name), b"bin").unwrap();
+        fs::write(lb_dir.join("LayerBench.exe"), b"bin").unwrap();
 
         let detected = detect_tools(&bin, "al-run", None);
         assert!(detected.al_run_found);
@@ -1074,6 +1081,34 @@ c9285bded180a4d1222ed85b6662ae98a4a02ccbc8a22403f1d5b7ec2821fe00  AnotherLayer-b
         assert!(detected.layer_bench_found);
         assert!(detected.layer_bench_managed);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn skips_native_layerbench_and_respects_a_configured_exe() {
+        let root = temp_dir("layerbench");
+        let bin = resolve_bin_dir(&root);
+        let dir = bin.join("layerbench");
+        fs::create_dir_all(&dir).unwrap();
+        let native = dir.join("LayerBench");
+        fs::write(&native, b"native").unwrap();
+        assert!(find_binary_in_dir(&dir, layerbench_binary_names(), 2).is_none());
+        assert_ne!(
+            hardware::discover_layerbench(native.to_str()).as_deref(),
+            native.to_str()
+        );
+
+        let guest = dir.join("LayerBench.exe");
+        fs::write(&guest, b"guest").unwrap();
+        let detected = detect_tools(&bin, "al-run", native.to_str());
+        assert_eq!(detected.layer_bench_path.as_deref(), guest.to_str());
+        assert!(detected.layer_bench_managed);
+
+        let custom = root.join("My Benchmark.EXE");
+        fs::write(&custom, b"guest").unwrap();
+        let detected = detect_tools(&bin, "al-run", custom.to_str());
+        assert_eq!(detected.layer_bench_path.as_deref(), custom.to_str());
+        assert!(!detected.layer_bench_managed);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1093,16 +1128,18 @@ c9285bded180a4d1222ed85b6662ae98a4a02ccbc8a22403f1d5b7ec2821fe00  AnotherLayer-b
     fn live_github_release_metadata_resolves_both_repos() {
         let al = fetch_github_release(ANOTHERLAYER_REPO, Some("build-2"))
             .expect("AnotherLayer release metadata");
-        let al_asset = select_platform_asset(&al.assets, cfg!(windows))
+        let al_asset = select_tool_asset(ANOTHERLAYER_REPO, &al.assets)
             .expect("matching AnotherLayer platform asset");
         assert!(al_asset.name.to_ascii_lowercase().contains("anotherlayer"));
         assert!(find_sha256sums_asset(&al.assets).is_some());
 
         let lb = fetch_github_release(LAYERBENCH_REPO, Some("v0.4.1"))
             .expect("LayerBench release metadata");
-        let lb_asset = select_platform_asset(&lb.assets, cfg!(windows))
-            .expect("matching LayerBench platform asset");
-        assert!(lb_asset.name.to_ascii_lowercase().contains("layerbench"));
+        let lb_asset = select_tool_asset(LAYERBENCH_REPO, &lb.assets)
+            .expect("Windows LayerBench guest archive");
+        let name = lb_asset.name.to_ascii_lowercase();
+        assert!(name.contains("layerbench") && name.ends_with(".zip"));
+        assert!(name.contains("windows") || name.contains("win64"));
         assert!(find_sha256sums_asset(&lb.assets).is_some());
     }
 }

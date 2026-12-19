@@ -119,7 +119,9 @@ pub fn build_al_run_command(
         let pdir = plugins_dir.trim();
         if !pdir.is_empty() {
             args.push("--plugins-dir".to_owned());
-            args.push(pdir.to_owned());
+            let path = std::path::absolute(pdir)
+                .map_err(|e| format!("Cannot resolve the plugins folder: {e}"))?;
+            args.push(path.display().to_string());
         }
         if profile.strict_plugin_sha256 {
             args.push("--plugins-strict".to_owned());
@@ -146,14 +148,75 @@ pub fn build_al_run_command(
     Ok(BuiltCommand { args, env })
 }
 
-/// Maps UI test kind strings to `al-run` CLI arguments.
-pub fn build_test_args(kind: &str) -> Result<Vec<&'static str>, String> {
-    match kind {
-        "quick" => Ok(vec!["--quick-test"]),
-        "benchmark" => Ok(vec!["--compat-report"]),
-        "soak" => Ok(vec!["--full-test"]),
-        other => Err(format!("unknown test kind `{other}`")),
+// Resolve both tools before changing the child's working directory. Detection
+// also accepts relative paths, including a bare name in the launcher directory.
+pub fn resolve_al_run_path(detected: Option<&str>, configured: &str) -> Result<PathBuf, String> {
+    let path = detected.ok_or_else(|| build_missing_al_run_message(configured))?;
+    std::path::absolute(path).map_err(|e| format!("Cannot resolve al-run path: {e}"))
+}
+
+fn layerbench_exe(detected: Option<&str>) -> Result<PathBuf, String> {
+    let path = detected
+        .map(Path::new)
+        .filter(|p| crate::installer::is_layerbench_exe(p))
+        .ok_or("Cannot find LayerBench.exe. Install LayerBench on the Tests tab or select LayerBench.exe in Settings.")?;
+    std::path::absolute(path).map_err(|e| format!("Cannot resolve LayerBench path: {e}"))
+}
+
+// Keep host paths out of the guest argument string. LayerBench can also
+// find its assets next to the executable when it runs in the reports folder.
+const BENCHMARK_ARGS: &str =
+    "--auto --out layerbench-report.json --screenshot layerbench_frame.png";
+
+fn benchmark_dir(reports_dir: &Path) -> Result<PathBuf, String> {
+    let dir = std::path::absolute(reports_dir)
+        .map_err(|e| format!("Cannot resolve the reports folder: {e}"))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Cannot create the reports folder {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Resolve the built-in placeholder on each launch, including saved copies.
+/// The caller passes a launch-local profile so a reinstall can move the tool.
+pub fn prepare_app_launch(
+    profile: &mut AppProfile,
+    detected: Option<&str>,
+    reports_dir: &Path,
+) -> Result<Option<PathBuf>, String> {
+    if profile.id == "layerbench"
+        && profile
+            .executable_path
+            .trim()
+            .eq_ignore_ascii_case("LayerBench.exe")
+    {
+        profile.executable_path = layerbench_exe(detected)?.display().to_string();
+        if matches!(profile.extra_args.trim(), "" | "--auto") {
+            // LayerBench prints help and exits when it receives no arguments.
+            profile.extra_args = BENCHMARK_ARGS.to_owned();
+            return benchmark_dir(reports_dir).map(Some);
+        }
     }
+    Ok(resolve_launch_working_dir(&profile.executable_path))
+}
+
+pub fn build_test_command(
+    kind: &str,
+    al_run: &Path,
+    detected: Option<&str>,
+    reports_dir: &Path,
+) -> Result<Command, String> {
+    let mut cmd = Command::new(al_run);
+    match kind {
+        "quick" => cmd.arg("--quick-test"),
+        "benchmark" => cmd
+            .arg("--exec")
+            .arg(layerbench_exe(detected)?)
+            .args(["--guest-args", BENCHMARK_ARGS])
+            .current_dir(benchmark_dir(reports_dir)?),
+        "soak" => cmd.arg("--full-test"),
+        other => return Err(format!("unknown test kind `{other}`")),
+    };
+    Ok(cmd)
 }
 
 #[derive(Default, Clone)]
@@ -165,12 +228,6 @@ impl ProcessTracker {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn spawn_piped(&self, bin: &str, args: &[&str]) -> Result<Child, String> {
-        let mut cmd = Command::new(bin);
-        cmd.args(args);
-        self.spawn_command_piped(cmd, bin)
     }
 
     pub fn spawn_command_piped(&self, mut cmd: Command, bin: &str) -> Result<Child, String> {
@@ -350,6 +407,12 @@ mod tests {
         let cmd = build_al_run_command(&p, false, true, "./plugins").expect("valid");
         assert!(cmd.args.contains(&"--enable-plugins".to_owned()));
         assert!(cmd.args.contains(&"--plugins-dir".to_owned()));
+        assert!(cmd.args.contains(
+            &std::path::absolute("./plugins")
+                .unwrap()
+                .display()
+                .to_string()
+        ));
         assert!(cmd.args.contains(&"--plugins-strict".to_owned()));
     }
 
@@ -365,13 +428,98 @@ mod tests {
 
     #[test]
     fn maps_test_kinds() {
-        assert_eq!(build_test_args("quick").unwrap(), vec!["--quick-test"]);
+        let build =
+            |kind| build_test_command(kind, Path::new("al-run"), None, Path::new("reports"));
+        for (kind, flag) in [("quick", "--quick-test"), ("soak", "--full-test")] {
+            let cmd = build(kind).unwrap();
+            assert_eq!(cmd.get_args().collect::<Vec<_>>(), [flag]);
+            assert!(cmd.get_current_dir().is_none());
+        }
+        assert!(build("unknown").is_err());
+        assert!(build("benchmark").unwrap_err().contains("LayerBench.exe"));
+    }
+
+    #[test]
+    fn benchmark_and_saved_default_profile_use_the_detected_guest() {
+        let root = std::path::absolute(std::env::temp_dir())
+            .unwrap()
+            .join(format!("al_bench_{}", std::process::id()));
+        let bin = root.join("bin");
+        let reports = root.join("Мои отчёты");
+        let exe = bin.join("layerbench").join("Тест 1").join("LayerBench.exe");
+        let core = bin
+            .join("anotherlayer")
+            .join(crate::installer::al_run_binary_names()[0]);
+        for path in [&exe, &core] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"test").unwrap();
+        }
+        let tools = crate::installer::detect_tools(&bin, "", None);
+        let guest = tools.layer_bench_path.as_deref();
+        let host = resolve_al_run_path(tools.al_run_path.as_deref(), "").unwrap();
+        let cmd = build_test_command("benchmark", &host, guest, &reports).unwrap();
+        assert_eq!(cmd.get_program(), core);
+        assert_eq!(cmd.get_current_dir(), Some(reports.as_path()));
+        assert!(reports.is_dir());
+        let args = [
+            "--exec",
+            exe.to_str().unwrap(),
+            "--guest-args",
+            "--auto --out layerbench-report.json --screenshot layerbench_frame.png",
+        ];
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), args);
+
+        let file = root.join("profiles.json");
+        crate::profiles::save_profiles(&file, &crate::profiles::default_profiles()).unwrap();
+        for extra in ["", "--auto"] {
+            let mut profile = crate::profiles::load_profiles(&file).remove(0);
+            profile.extra_args = extra.to_owned();
+            assert_eq!(
+                prepare_app_launch(&mut profile, guest, &reports)
+                    .unwrap()
+                    .as_deref(),
+                Some(reports.as_path())
+            );
+            assert_eq!(
+                build_al_run_command(&profile, true, false, "")
+                    .unwrap()
+                    .args,
+                args
+            );
+        }
+
+        let mut saved = crate::profiles::load_profiles(&file).remove(0);
+        saved.extra_args = "--interactive".into();
         assert_eq!(
-            build_test_args("benchmark").unwrap(),
-            vec!["--compat-report"]
+            prepare_app_launch(&mut saved, guest, &reports)
+                .unwrap()
+                .as_deref(),
+            exe.parent()
         );
-        assert_eq!(build_test_args("soak").unwrap(), vec!["--full-test"]);
-        assert!(build_test_args("unknown").is_err());
+        assert_eq!(saved.extra_args, "--interactive");
+        assert_eq!(saved.executable_path, exe.to_str().unwrap());
+        std::fs::remove_file(&exe).unwrap();
+        assert!(build_test_command("benchmark", &host, guest, &reports).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_the_builtin_placeholder_requires_a_detected_guest() {
+        let reports = Path::new("reports");
+        let mut profile = crate::profiles::default_profiles().remove(0);
+        assert!(prepare_app_launch(&mut profile, None, reports)
+            .unwrap_err()
+            .contains("LayerBench.exe"));
+        for (id, path) in [
+            ("custom", "LayerBench.exe"),
+            ("layerbench", "custom/LayerBench.exe"),
+        ] {
+            profile.id = id.to_owned();
+            profile.executable_path = path.to_owned();
+            let original = profile.clone();
+            prepare_app_launch(&mut profile, None, reports).unwrap();
+            assert_eq!(profile, original);
+        }
     }
 
     #[test]

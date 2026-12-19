@@ -20,8 +20,7 @@ mod desktop_app {
     use crate::updater::{self, UpdateCheckResult};
     use serde::Serialize;
     use std::fs;
-    use std::io::{BufRead, BufReader};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::Mutex;
     use tauri::{AppHandle, Emitter, Manager, State};
@@ -72,19 +71,8 @@ mod desktop_app {
         state.settings.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
-    fn effective_al_run_path(cfg: &LauncherSettings, bin_dir: &std::path::Path) -> String {
-        let detected = installer::detect_tools(
-            bin_dir,
-            &cfg.al_run_path,
-            if cfg.layer_bench_path.trim().is_empty() {
-                None
-            } else {
-                Some(cfg.layer_bench_path.as_str())
-            },
-        );
-        detected
-            .al_run_path
-            .unwrap_or_else(|| cfg.al_run_path.clone())
+    fn detect_tools(cfg: &LauncherSettings, bin_dir: &Path) -> DetectedTools {
+        installer::detect_tools(bin_dir, &cfg.al_run_path, Some(&cfg.layer_bench_path))
     }
 
     #[tauri::command]
@@ -100,13 +88,7 @@ mod desktop_app {
 
     #[tauri::command]
     fn detect_installed_tools(state: State<'_, LauncherState>) -> DetectedTools {
-        let cfg = current_settings(&state);
-        let lb_opt = if cfg.layer_bench_path.trim().is_empty() {
-            None
-        } else {
-            Some(cfg.layer_bench_path.as_str())
-        };
-        installer::detect_tools(&state.bin_dir, &cfg.al_run_path, lb_opt)
+        detect_tools(&current_settings(&state), &state.bin_dir)
     }
 
     #[tauri::command]
@@ -235,8 +217,9 @@ mod desktop_app {
     #[tauri::command]
     fn locate_layerbench(state: State<'_, LauncherState>) -> Option<String> {
         let picked = rfd::FileDialog::new()
-            .add_filter("Executable", &["exe", ""])
+            .add_filter("LayerBench.exe", &["exe"])
             .pick_file()
+            .filter(|path| installer::is_layerbench_exe(path))
             .map(|p| p.display().to_string())?;
         let mut cfg = current_settings(&state);
         cfg.layer_bench_path = picked.clone();
@@ -254,12 +237,26 @@ mod desktop_app {
         kind: String,
     ) -> Result<(), String> {
         let cfg = current_settings(&state);
-        let args = runner::build_test_args(&kind)?;
         let tracker = state.tracker.clone();
-        let al_run = effective_al_run_path(&cfg, &state.bin_dir);
+        let detected = detect_tools(&cfg, &state.bin_dir);
 
         std::thread::spawn(move || {
-            let mut child = match tracker.spawn_piped(&al_run, &args) {
+            let reports_dir = Path::new(&cfg.reports_dir);
+            let previous_report = (kind == "benchmark")
+                .then(|| reports::benchmark_modified(reports_dir))
+                .flatten();
+            let start = || {
+                let al_run =
+                    runner::resolve_al_run_path(detected.al_run_path.as_deref(), &cfg.al_run_path)?;
+                let cmd = runner::build_test_command(
+                    &kind,
+                    &al_run,
+                    detected.layer_bench_path.as_deref(),
+                    reports_dir,
+                )?;
+                tracker.spawn_command_piped(cmd, &al_run.to_string_lossy())
+            };
+            let child = match start() {
                 Ok(c) => c,
                 Err(err) => {
                     let _ = app.emit(
@@ -276,30 +273,38 @@ mod desktop_app {
             };
 
             let mut step = 0u32;
-            if let Some(stdout) = child.stdout.take() {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines().map_while(Result::ok) {
+            let done = runner::monitor_child_process(child, &tracker, |event| {
+                if kind == "benchmark" {
+                    if event.stream == "stdout"
+                        && matches!(
+                            event.line.split_whitespace().next(),
+                            Some("[PASS]" | "[FAIL]")
+                        )
+                    {
+                        step = (step + 1).min(102);
+                    }
+                } else if event.stream == "stdout" {
                     step = (step + 8).min(100);
-                    let _ = app.emit(
-                        "test-progress",
-                        TestProgressPayload {
-                            progress: step,
-                            total: 102,
-                            line,
-                        },
-                    );
                 }
-            }
-
-            let status = child.wait();
-            tracker.clear();
-            let ok = matches!(status, Ok(s) if s.success());
+                let _ = app.emit(
+                    "test-progress",
+                    TestProgressPayload {
+                        progress: step,
+                        total: 102,
+                        line: event.line,
+                    },
+                );
+            });
             let report_file = match kind.as_str() {
                 "quick" => Some("hardware-report.md".to_owned()),
-                "benchmark" => Some("layerbench-report.json".to_owned()),
+                "benchmark" => reports::benchmark_modified(reports_dir)
+                    .filter(|time| Some(*time) != previous_report)
+                    .map(|_| reports::BENCHMARK_REPORT.to_owned()),
                 "soak" => Some("gpu-soak.json".to_owned()),
                 _ => None,
             };
+            let succeeded = done.exit_code == Some(0) && done.error.is_none();
+            let ok = succeeded && report_file.is_some();
             let _ = app.emit(
                 "test-finished",
                 TestFinishedPayload {
@@ -309,10 +314,16 @@ mod desktop_app {
                     } else {
                         "Test exited with errors".to_owned()
                     },
-                    summary_detail: if ok {
+                    summary_detail: if succeeded && !ok {
+                        "LayerBench did not write a new report. See the run log for details."
+                            .to_owned()
+                    } else if ok && kind == "benchmark" {
+                        format!("Saved in {}", cfg.reports_dir)
+                    } else if ok {
                         "Saved in reports/".to_owned()
                     } else {
-                        "Check Run log for details.".to_owned()
+                        done.error
+                            .unwrap_or_else(|| "See the run log for details.".to_owned())
                     },
                     report_file,
                 },
@@ -335,9 +346,9 @@ mod desktop_app {
     #[tauri::command]
     fn save_profiles(
         state: State<'_, LauncherState>,
-        profiles_list: Vec<AppProfile>,
+        profiles: Vec<AppProfile>,
     ) -> Result<(), String> {
-        profiles::save_profiles(&profiles_file(&state), &profiles_list)
+        profiles::save_profiles(&profiles_file(&state), &profiles)
     }
 
     #[tauri::command]
@@ -362,15 +373,15 @@ mod desktop_app {
         }
 
         let cfg = current_settings(&state);
-        let lb_opt = if cfg.layer_bench_path.trim().is_empty() {
-            None
-        } else {
-            Some(cfg.layer_bench_path.as_str())
-        };
-        let detected = installer::detect_tools(&state.bin_dir, &cfg.al_run_path, lb_opt);
-        if !detected.al_run_found {
-            return Err(runner::build_missing_al_run_message(&cfg.al_run_path));
-        }
+        let detected = detect_tools(&cfg, &state.bin_dir);
+        let al_run =
+            runner::resolve_al_run_path(detected.al_run_path.as_deref(), &cfg.al_run_path)?;
+        let mut profile = profile;
+        let working_dir = runner::prepare_app_launch(
+            &mut profile,
+            detected.layer_bench_path.as_deref(),
+            Path::new(&cfg.reports_dir),
+        )?;
 
         let effective_safe = safe_mode || cfg.always_safe_mode;
         let plugins_enabled = !effective_safe
@@ -385,10 +396,6 @@ mod desktop_app {
             &cfg.plugins_dir,
         )?;
 
-        let al_run = detected
-            .al_run_path
-            .unwrap_or_else(|| cfg.al_run_path.clone());
-        let working_dir = runner::resolve_launch_working_dir(&profile.executable_path);
         let mut cmd = Command::new(&al_run);
         cmd.args(&built.args);
         for (k, v) in &built.env {
@@ -400,11 +407,11 @@ mod desktop_app {
 
         let child = state
             .app_tracker
-            .spawn_command_piped(cmd, &al_run)
+            .spawn_command_piped(cmd, &al_run.to_string_lossy())
             .map_err(|err| {
                 let lower = err.to_ascii_lowercase();
                 if lower.contains("not found") || lower.contains("cannot find the file") {
-                    runner::build_missing_al_run_message(&al_run)
+                    runner::build_missing_al_run_message(&al_run.to_string_lossy())
                 } else {
                     err
                 }

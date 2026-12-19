@@ -7,6 +7,17 @@ import { formatCoreBadge } from "../utils/version";
 
 let activeRunUnlisten: (() => void) | null = null;
 
+function isBuiltInLayerBench(profile: AppProfile): boolean {
+  return profile.id === "layerbench" && profile.executablePath.trim().toLowerCase() === "layerbench.exe";
+}
+
+// Keep the saved placeholder so the backend can resolve it again after an update.
+function displayExecutable(profile: AppProfile): string {
+  if (!isBuiltInLayerBench(profile)) return profile.executablePath;
+  const { tools, hardware } = store.get();
+  return tools?.layerBenchPath || hardware.layerBenchPath || profile.executablePath;
+}
+
 function formatDuration(ms: number | null): string {
   if (ms === null || Number.isNaN(ms)) return "";
   if (ms < 1000) return `${Math.max(0, Math.round(ms))} ms`;
@@ -195,7 +206,7 @@ export function renderRunPage(): string {
           <div class="row">
             <div class="row-copy">
               <b>Executable path</b>
-              <p class="mono-file">${esc(profile.executablePath || "No file selected")}</p>
+              <p class="mono-file">${esc(displayExecutable(profile) || "No file selected")}</p>
             </div>
           </div>
           <div class="row">
@@ -215,7 +226,7 @@ export function renderRunPage(): string {
               id="extra-args"
               type="text"
               aria-label="Extra arguments"
-              placeholder="Optional"
+              placeholder="${isBuiltInLayerBench(profile) ? "--auto" : "Optional"}"
               value="${esc(profile.extraArgs)}"
               style="width: 240px;"
             />
@@ -513,7 +524,7 @@ export function bindRunEvents(root: HTMLElement): void {
         appRun: {
           phase: "failed",
           profileName: profile.name,
-          executablePath: profile.executablePath,
+          executablePath: displayExecutable(profile),
           workingDir: null,
           safeMode: effectiveSafe,
           pid: null,
@@ -535,7 +546,7 @@ export function bindRunEvents(root: HTMLElement): void {
       appRun: {
         phase: "running",
         profileName: profile.name,
-        executablePath: profile.executablePath,
+        executablePath: displayExecutable(profile),
         workingDir: null,
         safeMode: effectiveSafe,
         pid: null,

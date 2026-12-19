@@ -384,6 +384,7 @@ mod desktop_app {
         let detected = detect_tools(&cfg, &state.bin_dir);
         let al_run =
             runner::resolve_al_run_path(detected.al_run_path.as_deref(), &cfg.al_run_path)?;
+        let plugins_dir = profile.launch_plugins_dir(&cfg.plugins_dir)?;
         let mut profile = profile;
         let benchmark = profile
             .is_automatic_benchmark()
@@ -406,12 +407,8 @@ mod desktop_app {
                 .map(|v| v.iter().any(|p| p.enabled))
                 .unwrap_or(false);
 
-        let built = runner::build_al_run_command(
-            &profile,
-            effective_safe,
-            plugins_enabled,
-            &cfg.plugins_dir,
-        )?;
+        let built =
+            runner::build_al_run_command(&profile, effective_safe, plugins_enabled, &plugins_dir)?;
 
         let mut cmd = Command::new(&al_run);
         cmd.args(&built.args);

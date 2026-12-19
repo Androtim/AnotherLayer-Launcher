@@ -119,9 +119,7 @@ pub fn build_al_run_command(
         let pdir = plugins_dir.trim();
         if !pdir.is_empty() {
             args.push("--plugins-dir".to_owned());
-            let path = std::path::absolute(pdir)
-                .map_err(|e| format!("Cannot resolve the plugins folder: {e}"))?;
-            args.push(path.display().to_string());
+            args.push(pdir.to_owned());
         }
         if profile.strict_plugin_sha256 {
             args.push("--plugins-strict".to_owned());
@@ -187,6 +185,18 @@ impl AppProfile {
 
     pub fn is_automatic_benchmark(&self) -> bool {
         self.uses_layerbench_placeholder() && matches!(self.extra_args.trim(), "" | "--auto")
+    }
+
+    // Resolve this before replacing the placeholder. Explicit apps keep
+    // resolving relative plugin paths from the executable's directory.
+    pub fn launch_plugins_dir(&self, configured: &str) -> Result<String, String> {
+        let dir = configured.trim();
+        if self.uses_layerbench_placeholder() && !dir.is_empty() && Path::new(dir).is_relative() {
+            return std::path::absolute(dir)
+                .map(|path| path.display().to_string())
+                .map_err(|e| format!("Cannot resolve the plugins folder: {e}"));
+        }
+        Ok(dir.to_owned())
     }
 }
 
@@ -426,13 +436,30 @@ mod tests {
         let cmd = build_al_run_command(&p, false, true, "./plugins").expect("valid");
         assert!(cmd.args.contains(&"--enable-plugins".to_owned()));
         assert!(cmd.args.contains(&"--plugins-dir".to_owned()));
-        assert!(cmd.args.contains(
-            &std::path::absolute("./plugins")
-                .unwrap()
-                .display()
-                .to_string()
-        ));
+        assert!(cmd.args.contains(&"./plugins".to_owned()));
         assert!(cmd.args.contains(&"--plugins-strict".to_owned()));
+    }
+
+    #[test]
+    fn only_the_builtin_guest_anchors_relative_plugin_arguments() {
+        let guest =
+            std::env::temp_dir().join(format!("launcher-plugins-{}.exe", std::process::id()));
+        std::fs::write(&guest, b"fixture").unwrap();
+        let mut builtin = crate::profiles::default_profiles().remove(0);
+        let mut explicit = builtin.clone();
+        explicit.executable_path = guest.display().to_string();
+        let plugins = std::path::absolute("plugins").unwrap();
+        for (profile, expected) in [
+            (&mut builtin, plugins.as_path()),
+            (&mut explicit, Path::new("plugins")),
+        ] {
+            let dir = profile.launch_plugins_dir("plugins").unwrap();
+            prepare_app_launch(profile, guest.to_str(), &std::env::temp_dir()).unwrap();
+            let cmd = build_al_run_command(profile, false, true, &dir).unwrap();
+            let flag = cmd.args.iter().position(|v| v == "--plugins-dir").unwrap();
+            assert_eq!(Path::new(&cmd.args[flag + 1]), expected);
+        }
+        std::fs::remove_file(guest).unwrap();
     }
 
     #[test]

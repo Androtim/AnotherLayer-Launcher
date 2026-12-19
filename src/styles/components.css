@@ -58,6 +58,10 @@
   font-size: 13.5px;
 }
 
+.row-copy .mono-file {
+  overflow-wrap: anywhere;
+}
+
 .btn-primary {
   background: var(--cobalt);
   color: #FFFFFF;

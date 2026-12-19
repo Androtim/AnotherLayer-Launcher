@@ -105,6 +105,14 @@ pub fn layerbench_binary_names() -> &'static [&'static str] {
     &["LayerBench.exe"]
 }
 
+// Install into the first directory. Keep the old Linux directory for discovery
+// only, since replacing it would delete the native benchmark and its files.
+const LAYERBENCH_DIRS: &[&str] = if cfg!(target_os = "linux") {
+    &["layerbench-windows", "layerbench"]
+} else {
+    &["layerbench"]
+};
+
 pub(crate) fn is_layerbench_exe(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
@@ -228,7 +236,9 @@ pub fn detect_tools(
         }
     }
     if layer_bench_path.is_none() {
-        if let Some(found) = find_binary_in_dir(&bin_dir.join("layerbench"), lb_names, 2)
+        if let Some(found) = LAYERBENCH_DIRS
+            .iter()
+            .find_map(|dir| find_binary_in_dir(&bin_dir.join(dir), lb_names, 2))
             .or_else(|| find_binary_in_dir(bin_dir, lb_names, 1))
         {
             layer_bench_managed = true;
@@ -781,7 +791,7 @@ fn timestamp_nanos() -> u128 {
         .unwrap_or(0)
 }
 
-/// Downloads, SHA-256 verifies, extracts, and atomically installs a tool into `bin_dir/<tool_id>/`.
+/// Downloads, SHA-256 verifies, extracts, and atomically installs a tool under `bin_dir`.
 pub fn install_tool_from_repo(
     tool_id: &str,
     display_name: &str,
@@ -830,8 +840,6 @@ pub fn install_tool_from_repo(
     let ts = timestamp_nanos();
     let tmp_archive = bin_dir.join(format!(".tmp-{tool_id}-{ts}-{}", asset.name));
     let staging_dir = bin_dir.join(format!(".staging-{tool_id}-{ts}"));
-    let final_dir = bin_dir.join(tool_id);
-    let backup_dir = bin_dir.join(format!(".old-{tool_id}-{ts}"));
 
     on_progress(InstallProgress {
         tool: tool_id.to_owned(),
@@ -900,28 +908,8 @@ pub fn install_tool_from_repo(
         message: format!("Installing {display_name}..."),
     });
 
-    // Atomic directory swap with rollback if final rename fails.
-    let had_old = final_dir.exists();
-    if had_old {
-        if let Err(e) = fs::rename(&final_dir, &backup_dir) {
-            let _ = fs::remove_dir_all(&staging_dir);
-            return Err(format!(
-                "could not replace existing {display_name} (is it running?): {e}"
-            ));
-        }
-    }
-    if let Err(e) = fs::rename(&staging_dir, &final_dir) {
-        if had_old {
-            let _ = fs::rename(&backup_dir, &final_dir);
-        }
-        let _ = fs::remove_dir_all(&staging_dir);
-        return Err(format!("could not finalize {display_name} install: {e}"));
-    }
-    if had_old {
-        let _ = fs::remove_dir_all(&backup_dir);
-    }
-
-    let installed_path = final_dir.join(found_rel);
+    let installed_path =
+        install_staged_tool(bin_dir, tool_id, display_name, &staging_dir)?.join(found_rel);
     on_progress(InstallProgress {
         tool: tool_id.to_owned(),
         stage: "done".to_owned(),
@@ -938,6 +926,41 @@ pub fn install_tool_from_repo(
         sha256: Some(actual_sha256),
         asset_name: asset.name.clone(),
     })
+}
+
+// Atomic directory swap with rollback if final rename fails.
+fn install_staged_tool(
+    bin_dir: &Path,
+    tool_id: &str,
+    display_name: &str,
+    staging_dir: &Path,
+) -> Result<PathBuf, String> {
+    let final_dir = bin_dir.join(match tool_id {
+        "layerbench" => LAYERBENCH_DIRS[0],
+        _ => tool_id,
+    });
+    let backup_dir = bin_dir.join(format!(".old-{tool_id}-{}", timestamp_nanos()));
+    let had_old = final_dir.exists();
+    if had_old {
+        if let Err(e) = fs::rename(&final_dir, &backup_dir) {
+            let _ = fs::remove_dir_all(staging_dir);
+            return Err(format!(
+                "could not replace existing {display_name} (is it running?): {e}"
+            ));
+        }
+    }
+    if let Err(e) = fs::rename(staging_dir, &final_dir) {
+        if had_old {
+            let _ = fs::rename(&backup_dir, &final_dir);
+        }
+        let _ = fs::remove_dir_all(staging_dir);
+        return Err(format!("could not finalize {display_name} install: {e}"));
+    }
+    if had_old {
+        let _ = fs::remove_dir_all(&backup_dir);
+    }
+
+    Ok(final_dir)
 }
 
 #[cfg(test)]
@@ -1109,6 +1132,39 @@ c9285bded180a4d1222ed85b6662ae98a4a02ccbc8a22403f1d5b7ec2821fe00  AnotherLayer-b
         let detected = detect_tools(&bin, "al-run", custom.to_str());
         assert_eq!(detected.layer_bench_path.as_deref(), custom.to_str());
         assert!(!detected.layer_bench_managed);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn guest_install_and_update_preserve_native_layerbench() {
+        let root = temp_dir("native");
+        let bin = resolve_bin_dir(&root);
+        let native_dir = bin.join("layerbench");
+        fs::create_dir_all(native_dir.join("reports")).unwrap();
+        let native = native_dir.join("LayerBench");
+        let report = native_dir.join("reports/custom.json");
+        fs::write(&native, b"native").unwrap();
+        fs::write(&report, b"saved").unwrap();
+        fs::write(native_dir.join("LayerBench.exe"), b"legacy guest").unwrap();
+
+        let staging = bin.join(".staging-layerbench");
+        let guest = bin.join("layerbench-windows/LayerBench.exe");
+        for version in ["v1", "v2"] {
+            fs::create_dir(&staging).unwrap();
+            fs::write(staging.join("LayerBench.exe"), version).unwrap();
+            let installed =
+                install_staged_tool(&bin, "layerbench", "LayerBench", &staging).unwrap();
+            assert_eq!(fs::read(&native).unwrap(), b"native");
+            assert_eq!(fs::read(&report).unwrap(), b"saved");
+            assert_eq!(installed.join("LayerBench.exe"), guest);
+            assert_eq!(fs::read_to_string(&guest).unwrap(), version);
+            for configured in [None, native.to_str(), guest.to_str()] {
+                let detected = detect_tools(&bin, "al-run", configured);
+                assert_eq!(detected.layer_bench_path.as_deref(), guest.to_str());
+                assert!(detected.layer_bench_managed);
+            }
+        }
         let _ = fs::remove_dir_all(&root);
     }
 

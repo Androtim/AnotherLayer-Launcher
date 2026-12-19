@@ -22,14 +22,16 @@ mod desktop_app {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::sync::Mutex;
+    use std::sync::{atomic::AtomicBool, Arc, Mutex};
     use tauri::{AppHandle, Emitter, Manager, State};
 
     struct LauncherState {
         tracker: ProcessTracker,
         app_tracker: ProcessTracker,
+        benchmark_busy: Arc<AtomicBool>,
         settings: Mutex<LauncherSettings>,
         config_dir: PathBuf,
+        data_dir: PathBuf,
         bin_dir: PathBuf,
     }
 
@@ -238,25 +240,34 @@ mod desktop_app {
     ) -> Result<(), String> {
         let cfg = current_settings(&state);
         let tracker = state.tracker.clone();
+        let busy = Arc::clone(&state.benchmark_busy);
+        let data_dir = state.data_dir.clone();
         let detected = detect_tools(&cfg, &state.bin_dir);
 
         std::thread::spawn(move || {
             let reports_dir = Path::new(&cfg.reports_dir);
-            let previous_report = (kind == "benchmark")
-                .then(|| reports::benchmark_modified(reports_dir))
-                .flatten();
             let start = || {
+                let benchmark = (kind == "benchmark")
+                    .then(|| reports::BenchmarkRun::begin(&busy, reports_dir))
+                    .transpose()?;
                 let al_run =
                     runner::resolve_al_run_path(detected.al_run_path.as_deref(), &cfg.al_run_path)?;
-                let cmd = runner::build_test_command(
+                let mut cmd = runner::build_test_command(
                     &kind,
                     &al_run,
                     detected.layer_bench_path.as_deref(),
                     reports_dir,
                 )?;
-                tracker.spawn_command_piped(cmd, &al_run.to_string_lossy())
+                // Quick Check and Memory Soak write to reports/ relative to al-run's cwd.
+                if benchmark.is_none() && reports_dir == data_dir.join("reports") {
+                    fs::create_dir_all(&data_dir)
+                        .map_err(|e| format!("Cannot create the data folder: {e}"))?;
+                    cmd.current_dir(&data_dir);
+                }
+                let child = tracker.spawn_command_piped(cmd, &al_run.to_string_lossy())?;
+                Ok::<_, String>((child, benchmark))
             };
-            let child = match start() {
+            let (child, benchmark) = match start() {
                 Ok(c) => c,
                 Err(err) => {
                     let _ = app.emit(
@@ -273,7 +284,7 @@ mod desktop_app {
             };
 
             let mut step = 0u32;
-            let done = runner::monitor_child_process(child, &tracker, |event| {
+            let mut done = runner::monitor_child_process(child, &tracker, |event| {
                 if kind == "benchmark" {
                     if event.stream == "stdout"
                         && matches!(
@@ -297,9 +308,7 @@ mod desktop_app {
             });
             let report_file = match kind.as_str() {
                 "quick" => Some("hardware-report.md".to_owned()),
-                "benchmark" => reports::benchmark_modified(reports_dir)
-                    .filter(|time| Some(*time) != previous_report)
-                    .map(|_| reports::BENCHMARK_REPORT.to_owned()),
+                "benchmark" => benchmark.and_then(|run| run.finish(&mut done)),
                 "soak" => Some("gpu-soak.json".to_owned()),
                 _ => None,
             };
@@ -314,10 +323,7 @@ mod desktop_app {
                     } else {
                         "Test exited with errors".to_owned()
                     },
-                    summary_detail: if succeeded && !ok {
-                        "LayerBench did not write a new report. See the run log for details."
-                            .to_owned()
-                    } else if ok && kind == "benchmark" {
+                    summary_detail: if ok && kind == "benchmark" {
                         format!("Saved in {}", cfg.reports_dir)
                     } else if ok {
                         "Saved in reports/".to_owned()
@@ -377,6 +383,12 @@ mod desktop_app {
         let al_run =
             runner::resolve_al_run_path(detected.al_run_path.as_deref(), &cfg.al_run_path)?;
         let mut profile = profile;
+        let benchmark = profile
+            .is_automatic_benchmark()
+            .then(|| {
+                reports::BenchmarkRun::begin(&state.benchmark_busy, Path::new(&cfg.reports_dir))
+            })
+            .transpose()?;
         let working_dir = runner::prepare_app_launch(
             &mut profile,
             detected.layer_bench_path.as_deref(),
@@ -420,9 +432,12 @@ mod desktop_app {
 
         let tracker = state.app_tracker.clone();
         std::thread::spawn(move || {
-            let done = runner::monitor_child_process(child, &tracker, |ev| {
+            let mut done = runner::monitor_child_process(child, &tracker, |ev| {
                 let _ = app.emit("run:log", ev);
             });
+            if let Some(run) = benchmark {
+                run.finish(&mut done);
+            }
             let _ = app.emit("run:done", done);
         });
 
@@ -550,6 +565,8 @@ mod desktop_app {
         state: State<'_, LauncherState>,
         settings: LauncherSettings,
     ) -> Result<(), String> {
+        let mut settings = settings;
+        settings.resolve_default_reports(&state.data_dir);
         profiles::save_settings(&settings_file(&state), &settings)?;
         if let Ok(mut guard) = state.settings.lock() {
             *guard = settings;
@@ -625,12 +642,15 @@ mod desktop_app {
                     .app_local_data_dir()
                     .unwrap_or_else(|_| config_dir.clone());
                 let bin_dir = installer::resolve_bin_dir(&data_dir);
-                let initial = profiles::load_settings(&config_dir.join("settings.json"));
+                let mut initial = profiles::load_settings(&config_dir.join("settings.json"));
+                initial.resolve_default_reports(&data_dir);
                 app.manage(LauncherState {
                     tracker: ProcessTracker::new(),
                     app_tracker: ProcessTracker::new(),
+                    benchmark_busy: Arc::default(),
                     settings: Mutex::new(initial),
                     config_dir,
+                    data_dir,
                     bin_dir,
                 });
                 Ok(())

@@ -176,6 +176,20 @@ fn benchmark_dir(reports_dir: &Path) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+impl AppProfile {
+    fn uses_layerbench_placeholder(&self) -> bool {
+        self.id == "layerbench"
+            && self
+                .executable_path
+                .trim()
+                .eq_ignore_ascii_case("LayerBench.exe")
+    }
+
+    pub fn is_automatic_benchmark(&self) -> bool {
+        self.uses_layerbench_placeholder() && matches!(self.extra_args.trim(), "" | "--auto")
+    }
+}
+
 /// Resolve the built-in placeholder on each launch, including saved copies.
 /// The caller passes a launch-local profile so a reinstall can move the tool.
 pub fn prepare_app_launch(
@@ -183,14 +197,10 @@ pub fn prepare_app_launch(
     detected: Option<&str>,
     reports_dir: &Path,
 ) -> Result<Option<PathBuf>, String> {
-    if profile.id == "layerbench"
-        && profile
-            .executable_path
-            .trim()
-            .eq_ignore_ascii_case("LayerBench.exe")
-    {
+    if profile.uses_layerbench_placeholder() {
+        let automatic = profile.is_automatic_benchmark();
         profile.executable_path = layerbench_exe(detected)?.display().to_string();
-        if matches!(profile.extra_args.trim(), "" | "--auto") {
+        if automatic {
             // LayerBench prints help and exits when it receives no arguments.
             profile.extra_args = BENCHMARK_ARGS.to_owned();
             return benchmark_dir(reports_dir).map(Some);
@@ -474,6 +484,7 @@ mod tests {
         for extra in ["", "--auto"] {
             let mut profile = crate::profiles::load_profiles(&file).remove(0);
             profile.extra_args = extra.to_owned();
+            assert!(profile.is_automatic_benchmark());
             assert_eq!(
                 prepare_app_launch(&mut profile, guest, &reports)
                     .unwrap()
@@ -490,6 +501,7 @@ mod tests {
 
         let mut saved = crate::profiles::load_profiles(&file).remove(0);
         saved.extra_args = "--interactive".into();
+        assert!(!saved.is_automatic_benchmark());
         assert_eq!(
             prepare_app_launch(&mut saved, guest, &reports)
                 .unwrap()
@@ -517,6 +529,7 @@ mod tests {
             profile.id = id.to_owned();
             profile.executable_path = path.to_owned();
             let original = profile.clone();
+            assert!(!profile.is_automatic_benchmark());
             prepare_app_launch(&mut profile, None, reports).unwrap();
             assert_eq!(profile, original);
         }

@@ -574,7 +574,7 @@ export function bindRunEvents(root: HTMLElement): void {
                 : "stdout";
           appendRunLog({ stream, line: payload.line });
         },
-        onDone: (payload) => {
+        onDone: async (payload) => {
           activeRunUnlisten?.();
           activeRunUnlisten = null;
           const prev = store.get().appRun;
@@ -594,12 +594,19 @@ export function bindRunEvents(root: HTMLElement): void {
               error: wasStopped ? null : payload.error,
             },
           });
+          if (!wasStopped && isBuiltInLayerBench(profile)) {
+            try {
+              store.update({ reports: await api.listReports() });
+            } catch (err) {
+              store.showToast(`Cannot refresh reports: ${String(err)}`);
+            }
+          }
         },
       });
 
-      activeRunUnlisten = unlisten;
       const current = store.get().appRun;
       if (current.phase === "running") {
+        activeRunUnlisten = unlisten;
         store.update({
           appRun: {
             ...current,
@@ -607,6 +614,9 @@ export function bindRunEvents(root: HTMLElement): void {
             workingDir: result.workingDir,
           },
         });
+      } else {
+        // A short-lived child can finish before the launch response arrives.
+        unlisten();
       }
     } catch (err) {
       const prev = store.get().appRun;

@@ -1,5 +1,10 @@
 import { api } from "../api";
 import {
+  hasBundleableReports,
+  renderBundleFeedback,
+  runExportReportsBundle,
+} from "../components/bundle";
+import {
   locateAlRunAndRefresh,
   locateLayerBenchAndRefresh,
   startCoreInstall,
@@ -8,7 +13,12 @@ import {
 import { openModal } from "../components/modal";
 import { iconSvg } from "../icons";
 import { store } from "../state";
-import type { TestKind } from "../types";
+import {
+  BENCHMARK_PRESETS,
+  getBenchmarkPresetMeta,
+  type BenchmarkPreset,
+  type TestKind,
+} from "../types";
 import { esc } from "../utils/html";
 import { formatCoreBadge } from "../utils/version";
 
@@ -65,8 +75,10 @@ function renderCoreSetupCard(): string {
 }
 
 function renderStatusCard(): string {
-  const { testRun, reports } = store.get();
+  const { testRun, reports, bundleBusy } = store.get();
   const isRunning = testRun.phase === "running";
+  const canBundle = hasBundleableReports() && !bundleBusy;
+  const bundleFeedback = renderBundleFeedback();
 
   if (testRun.phase === "idle") {
     if (reports.length === 0) {
@@ -76,13 +88,17 @@ function renderStatusCard(): string {
     const isWarn = latest.statusLabel === "Warning" || latest.statusLabel === "Failed";
     return `
       <section class="status-card" aria-label="Latest saved report">
-        <div class="flex">
+        <div class="flex status-card-main">
           <span class="seal ${isWarn ? "is-warn" : ""}">${iconSvg(isWarn ? "alert" : "check")}</span>
           <div class="grow">
             <h3 role="status">Latest report: ${esc(latest.fileName)}</h3>
             <p style="font-size: 13.5px;">${esc(latest.summary)}</p>
           </div>
-          <div class="flex">
+          <div class="status-actions">
+            <button type="button" class="btn-sm" data-action="export-reports-bundle" ${canBundle ? "" : "disabled"}>
+              ${iconSvg("archive")}
+              <span>${bundleBusy ? "Saving..." : "Save .zip bundle"}</span>
+            </button>
             <button type="button" class="btn-sm" data-action="open-reports-folder">
               ${iconSvg("folder")}
               <span>Open reports folder</span>
@@ -93,6 +109,7 @@ function renderStatusCard(): string {
             </button>
           </div>
         </div>
+        ${bundleFeedback}
       </section>
     `;
   }
@@ -114,7 +131,11 @@ function renderStatusCard(): string {
       ? `<button type="button" data-action="cancel-test">Cancel</button>`
       : testRun.phase === "done"
         ? `
-          <div class="flex">
+          <div class="status-actions">
+            <button type="button" class="btn-sm" data-action="export-reports-bundle" ${canBundle ? "" : "disabled"}>
+              ${iconSvg("archive")}
+              <span>${bundleBusy ? "Saving..." : "Save .zip bundle"}</span>
+            </button>
             <button type="button" class="btn-sm" data-action="open-reports-folder">
               ${iconSvg("folder")}
               <span>Open reports folder</span>
@@ -132,10 +153,11 @@ function renderStatusCard(): string {
         `;
 
   const logText = testRun.logs.length > 0 ? testRun.logs.join("\n") : "Waiting for runner output...";
+  const presetMeta = getBenchmarkPresetMeta(testRun.preset);
 
   return `
     <section class="status-card" aria-label="Test status">
-      <div class="flex">
+      <div class="flex status-card-main">
         <span class="${sealClass}">${iconSvg(sealIcon)}</span>
         <div class="grow">
           <h3 role="status">${esc(testRun.summaryTitle)}</h3>
@@ -143,7 +165,7 @@ function renderStatusCard(): string {
             ${
               isRunning
                 ? testRun.kind === "benchmark"
-                  ? `${testRun.progress} of ${testRun.total} checks (${pct}%)`
+                  ? `${esc(presetMeta.label)} (${esc(presetMeta.detail)}) · ${testRun.progress} of ${testRun.total} checks (${pct}%)`
                   : `${pct}% complete`
                 : esc(testRun.summaryDetail)
             }
@@ -151,6 +173,7 @@ function renderStatusCard(): string {
         </div>
         ${statusActions}
       </div>
+      ${testRun.phase === "done" ? bundleFeedback : ""}
       ${
         isRunning && testRun.kind === "soak"
           ? `<p class="status-hint">Soak samples update every 60 seconds (<code>[M00/30]</code> through <code>[M30/30]</code>). It is normal for the log to stay quiet between ticks.</p>`
@@ -176,12 +199,36 @@ function renderStatusCard(): string {
 }
 
 export function renderTestsPage(): string {
-  const { hardware, testRun, catalog, installState } = store.get();
+  const { hardware, testRun, catalog, installState, benchmarkPreset } = store.get();
   const isRunning = testRun.phase === "running";
   const coreReady = hardware.alRunAvailable;
   const lbVersion = catalog.latest.layerbench.version || "0.4.1";
   const lbInstalling = installState.activeTool === "layerbench";
   const anyInstalling = installState.activeTool !== null;
+  const presetMeta = getBenchmarkPresetMeta(benchmarkPreset);
+
+  const presetPicker = `
+    <div class="preset-picker">
+      <div class="preset-track" role="radiogroup" aria-label="Benchmark preset">
+        ${BENCHMARK_PRESETS.map((preset) => {
+          const active = preset.id === benchmarkPreset;
+          return `
+            <button
+              type="button"
+              role="radio"
+              aria-checked="${active ? "true" : "false"}"
+              class="preset-option ${active ? "is-active" : ""}"
+              data-benchmark-preset="${preset.id}"
+              ${isRunning ? "disabled" : ""}
+            >
+              ${esc(preset.shortLabel)}
+            </button>
+          `;
+        }).join("")}
+      </div>
+      <small class="preset-caption">${esc(presetMeta.label)}: ${esc(presetMeta.detail)}</small>
+    </div>
+  `;
 
   const benchAction = hardware.layerBenchFound
     ? `
@@ -193,7 +240,7 @@ export function renderTestsPage(): string {
           ${isRunning || !coreReady || anyInstalling ? "disabled" : ""}
         >
           ${iconSvg("run")}
-          <span>Run Benchmark (102 checks)</span>
+          <span>${esc(presetMeta.buttonLabel)}</span>
         </button>
       </div>
     `
@@ -273,14 +320,15 @@ export function renderTestsPage(): string {
         <article class="test-card">
           <div class="flex between">
             <span class="tile tile-bench">${iconSvg("cube")}</span>
-            <small>${hardware.layerBenchFound ? "102 checks" : "Not installed"}</small>
+            <small>${hardware.layerBenchFound ? esc(presetMeta.badge) : "Not installed"}</small>
           </div>
           <div>
             <h2>Benchmark</h2>
             <p style="margin-top: 4px;">
-              Run all 102 checks automatically with LayerBench v${esc(lbVersion)}.
+              Choose a preset and run LayerBench v${esc(lbVersion)} automatically.
             </p>
           </div>
+          ${presetPicker}
           <div class="test-file">
             ${iconSvg("reports")}
             <span class="mono-file">layerbench-report.json + screenshot</span>
@@ -361,6 +409,18 @@ export function bindTestsEvents(root: HTMLElement): void {
     });
   });
 
+  root.querySelectorAll<HTMLButtonElement>("[data-benchmark-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (store.get().testRun.phase === "running") return;
+      const preset = btn.dataset.benchmarkPreset as BenchmarkPreset;
+      store.update({ benchmarkPreset: preset });
+    });
+  });
+
+  root.querySelector('[data-action="export-reports-bundle"]')?.addEventListener("click", () => {
+    void runExportReportsBundle();
+  });
+
   root.querySelector('[data-action="open-reports-folder"]')?.addEventListener("click", async () => {
     await api.openReportsFolder();
     store.update({ activeTab: "reports" });
@@ -392,17 +452,20 @@ async function startHardwareTest(kind: TestKind): Promise<void> {
   activeUnlisten?.();
   activeUnlisten = null;
 
+  const { benchmarkPreset } = store.get();
+  const presetMeta = getBenchmarkPresetMeta(benchmarkPreset);
   const title =
     kind === "quick"
       ? "Quick Check in progress"
       : kind === "benchmark"
-        ? "LayerBench in progress"
+        ? `LayerBench (${presetMeta.label}) in progress`
         : "30-Min Memory Soak in progress";
 
   store.update({
     testRun: {
       phase: "running",
       kind,
+      preset: benchmarkPreset,
       progress: 0,
       total: 102,
       summaryTitle: title,
@@ -417,36 +480,40 @@ async function startHardwareTest(kind: TestKind): Promise<void> {
     },
   });
 
-  activeUnlisten = await api.startTest(kind, {
-    onProgress: (progress, total, line) => {
-      const prev = store.get().testRun;
-      if (prev.phase !== "running") return;
-      const nextLogs = line ? [...prev.logs.slice(-60), line] : prev.logs;
-      store.update({
-        testRun: {
-          ...prev,
-          progress,
-          total,
-          logs: nextLogs,
-        },
-      });
+  activeUnlisten = await api.startTest(
+    kind,
+    {
+      onProgress: (progress, total, line) => {
+        const prev = store.get().testRun;
+        if (prev.phase !== "running") return;
+        const nextLogs = line ? [...prev.logs.slice(-60), line] : prev.logs;
+        store.update({
+          testRun: {
+            ...prev,
+            progress,
+            total,
+            logs: nextLogs,
+          },
+        });
+      },
+      onFinished: async (ok, summaryTitle, summaryDetail, reportFile) => {
+        activeUnlisten?.();
+        activeUnlisten = null;
+        const prev = store.get().testRun;
+        store.update({
+          testRun: {
+            ...prev,
+            phase: ok ? "done" : "failed",
+            progress: ok ? prev.total : prev.progress,
+            summaryTitle,
+            summaryDetail,
+            lastReportFile: reportFile,
+          },
+        });
+        const reports = await api.listReports();
+        store.update({ reports });
+      },
     },
-    onFinished: async (ok, summaryTitle, summaryDetail, reportFile) => {
-      activeUnlisten?.();
-      activeUnlisten = null;
-      const prev = store.get().testRun;
-      store.update({
-        testRun: {
-          ...prev,
-          phase: ok ? "done" : "failed",
-          progress: ok ? prev.total : prev.progress,
-          summaryTitle,
-          summaryDetail,
-          lastReportFile: reportFile,
-        },
-      });
-      const reports = await api.listReports();
-      store.update({ reports });
-    },
-  });
+    benchmarkPreset
+  );
 }

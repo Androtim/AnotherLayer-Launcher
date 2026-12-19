@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
 
 pub const BENCHMARK_REPORT: &str = "layerbench-report.json";
 
@@ -225,6 +228,189 @@ pub fn ensure_report_file_contained(
     Ok(canon_file)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportBundleResult {
+    pub file_name: String,
+    pub full_path: String,
+    pub file_count: usize,
+    pub size_bytes: u64,
+    pub size_label: String,
+    pub included_files: Vec<String>,
+}
+
+/// Returns true for generated report artifacts that belong in a tester `.zip` bundle.
+/// Existing `.zip` archives are always skipped to prevent recursive zip-of-zip bundles.
+#[must_use]
+pub fn is_bundleable_report_name(file_name: &str) -> bool {
+    if file_name.is_empty()
+        || file_name == "."
+        || file_name == ".."
+        || file_name.contains("..")
+        || file_name.contains(['/', '\\', ':'])
+    {
+        return false;
+    }
+    let lower = file_name.to_ascii_lowercase();
+    if lower.ends_with(".zip") {
+        return false;
+    }
+    matches!(
+        lower.as_str(),
+        "hardware-report.md" | "compat-report.txt" | "gpu-soak.json" | "demo-capture.png"
+    ) || (lower.starts_with("layerbench") && (lower.ends_with(".json") || lower.ends_with(".png")))
+}
+
+/// Formats a UNIX timestamp (seconds) as UTC `YYYYMMDD-HHMMSS` without extra crates.
+#[must_use]
+pub fn format_utc_timestamp(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let rem = unix_secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+
+    // Howard Hinnant's civil_from_days algorithm.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+
+    format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}")
+}
+
+fn pick_bundle_path(canon_root: &Path, timestamp: &str) -> PathBuf {
+    let base = format!("anotherlayer-reports-{timestamp}.zip");
+    let first = canon_root.join(&base);
+    if !first.exists() {
+        return first;
+    }
+    for suffix in 2u32..=999 {
+        let candidate = canon_root.join(format!("anotherlayer-reports-{timestamp}-{suffix}.zip"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    canon_root.join(format!("anotherlayer-reports-{timestamp}-{nanos}.zip"))
+}
+
+/// Bundles all safe, regular report files from `reports_dir` into a single `.zip` archive.
+pub fn export_reports_bundle(reports_dir: &Path) -> Result<ExportBundleResult, String> {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    export_reports_bundle_at(reports_dir, &format_utc_timestamp(now_secs))
+}
+
+fn export_reports_bundle_at(
+    reports_dir: &Path,
+    timestamp: &str,
+) -> Result<ExportBundleResult, String> {
+    if !reports_dir.exists() {
+        return Err(
+            "No report files found in reports/ to bundle yet. Run Quick Check or Benchmark first."
+                .to_owned(),
+        );
+    }
+
+    let canon_root = fs::canonicalize(reports_dir)
+        .map_err(|e| format!("failed resolving reports directory: {e}"))?;
+    let dir_iter = fs::read_dir(&canon_root)
+        .map_err(|e| format!("failed reading {}: {e}", canon_root.display()))?;
+
+    let mut targets: Vec<(String, PathBuf)> = Vec::new();
+    for item in dir_iter.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        if !is_bundleable_report_name(&name) {
+            continue;
+        }
+        let Ok(contained) = ensure_report_file_contained(&canon_root, &name) else {
+            continue;
+        };
+        targets.push((name, contained));
+    }
+
+    if targets.is_empty() {
+        return Err(
+            "No report files found in reports/ to bundle yet. Run Quick Check or Benchmark first."
+                .to_owned(),
+        );
+    }
+
+    targets.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp_path = canon_root.join(format!(".bundle-tmp-{}-{nonce}.zip", std::process::id()));
+    let final_path = pick_bundle_path(&canon_root, timestamp);
+
+    let write_res = (|| -> Result<(), String> {
+        let file =
+            File::create(&temp_path).map_err(|e| format!("failed creating zip bundle: {e}"))?;
+        let mut zip = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+        for (name, path) in &targets {
+            let mut src =
+                File::open(path).map_err(|e| format!("failed reading report `{name}`: {e}"))?;
+            zip.start_file(name.as_str(), options)
+                .map_err(|e| format!("failed adding `{name}` to zip bundle: {e}"))?;
+            io::copy(&mut src, &mut zip)
+                .map_err(|e| format!("failed compressing `{name}` into zip bundle: {e}"))?;
+        }
+
+        let mut finished = zip
+            .finish()
+            .map_err(|e| format!("failed finalizing zip bundle: {e}"))?;
+        finished
+            .flush()
+            .map_err(|e| format!("failed flushing zip bundle: {e}"))?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&temp_path, &final_path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("failed saving zip bundle: {err}"));
+    }
+
+    let size_bytes = fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
+    let file_name = final_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "anotherlayer-reports.zip".to_owned());
+    let included_files = targets
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>();
+
+    Ok(ExportBundleResult {
+        file_name,
+        full_path: final_path.display().to_string(),
+        file_count: included_files.len(),
+        size_bytes,
+        size_label: format_size(size_bytes),
+        included_files,
+    })
+}
+
 pub fn list_reports(reports_dir: &Path) -> Result<Vec<ReportEntry>, String> {
     if !reports_dir.exists() {
         return Ok(Vec::new());
@@ -246,11 +432,17 @@ pub fn list_reports(reports_dir: &Path) -> Result<Vec<ReportEntry>, String> {
         let lower = name.to_ascii_lowercase();
         let is_image =
             lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg");
+        let is_zip = lower.ends_with(".zip");
 
         let (status_label, preview_text) = if is_image {
             (
                 "Saved".to_owned(),
                 format!("Captured image file ({size_label}) in reports/{name}"),
+            )
+        } else if is_zip {
+            (
+                "Saved".to_owned(),
+                format!("Report bundle archive ({size_label}) in reports/{name}"),
             )
         } else {
             let text = fs::read_to_string(&contained).unwrap_or_default();
@@ -456,5 +648,154 @@ mod tests {
         assert!(list_reports(&dir).unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn utc_timestamp_formats_known_epochs() {
+        assert_eq!(format_utc_timestamp(0), "19700101-000000");
+        assert_eq!(format_utc_timestamp(1_700_000_000), "20231114-221320");
+    }
+
+    #[test]
+    fn bundle_name_filter_matches_expected_reports_and_skips_zips() {
+        for ok in [
+            "hardware-report.md",
+            "compat-report.txt",
+            "gpu-soak.json",
+            "demo-capture.png",
+            "layerbench-report.json",
+            "layerbench-heavy-4k.json",
+            "layerbench_frame.png",
+            "layerbench-extreme.png",
+            "HARDWARE-REPORT.MD",
+        ] {
+            assert!(is_bundleable_report_name(ok), "expected `{ok}` to match");
+        }
+        for skip in [
+            "",
+            ".",
+            "..",
+            "../hardware-report.md",
+            "sub/layerbench.json",
+            "C:\\reports\\gpu-soak.json",
+            "anotherlayer-reports-20261219-233700.zip",
+            "old.ZIP",
+            "notes.txt",
+            "layerbench.exe",
+            "random.png",
+        ] {
+            assert!(
+                !is_bundleable_report_name(skip),
+                "expected `{skip}` to skip"
+            );
+        }
+    }
+
+    #[test]
+    fn exports_zip_bundle_with_exact_files_and_skips_existing_zips() {
+        let dir = temp_dir("bundle");
+        let files = [
+            ("compat-report.txt", b"compat ok".as_slice()),
+            ("demo-capture.png", b"\x89PNGdemo".as_slice()),
+            ("gpu-soak.json", b"{\"status\":\"passed\"}".as_slice()),
+            ("hardware-report.md", b"# Hardware Report\n".as_slice()),
+            (
+                "layerbench-heavy.json",
+                b"{\"preset\":\"heavy\"}".as_slice(),
+            ),
+            (
+                "layerbench-report.json",
+                b"{\"overall_pass\":true}".as_slice(),
+            ),
+            ("layerbench_frame.png", b"\x89PNGframe".as_slice()),
+        ];
+        for (name, bytes) in files {
+            fs::write(dir.join(name), bytes).unwrap();
+        }
+        // Files that must be excluded from the bundle.
+        fs::write(dir.join("notes.txt"), b"ignore me").unwrap();
+        fs::write(dir.join("previous.zip"), b"not a recursive entry").unwrap();
+        fs::create_dir(dir.join("layerbench-nested.json")).unwrap();
+
+        let res = export_reports_bundle_at(&dir, "20261219-233700").expect("bundle succeeds");
+        assert_eq!(res.file_name, "anotherlayer-reports-20261219-233700.zip");
+        assert_eq!(res.file_count, files.len());
+        assert!(res.size_bytes > 0);
+        assert_eq!(
+            res.included_files,
+            files
+                .iter()
+                .map(|(n, _)| (*n).to_owned())
+                .collect::<Vec<_>>()
+        );
+
+        let zip_file = File::open(dir.join(&res.file_name)).unwrap();
+        let mut archive = zip::ZipArchive::new(zip_file).unwrap();
+        assert_eq!(archive.len(), files.len());
+        for (idx, (name, expected)) in files.iter().enumerate() {
+            let mut entry = archive.by_index(idx).unwrap();
+            assert_eq!(entry.name(), *name);
+            let mut actual = Vec::new();
+            io::Read::read_to_end(&mut entry, &mut actual).unwrap();
+            assert_eq!(actual.as_slice(), *expected);
+        }
+
+        // Second export in the same second picks a non-colliding suffix and does not include the first zip.
+        let res2 = export_reports_bundle_at(&dir, "20261219-233700").expect("second bundle");
+        assert_eq!(res2.file_name, "anotherlayer-reports-20261219-233700-2.zip");
+        assert_eq!(res2.file_count, files.len());
+
+        // list_reports marks .zip archives as Saved instead of Passed.
+        let listed = list_reports(&dir).unwrap();
+        let bundle_entry = listed
+            .iter()
+            .find(|r| r.file_name == res.file_name)
+            .unwrap();
+        assert_eq!(bundle_entry.status_label, "Saved");
+        assert!(bundle_entry.preview_text.contains("Report bundle archive"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_bundle_errors_cleanly_when_empty() {
+        let dir = temp_dir("bundle_empty");
+        fs::write(dir.join("notes.txt"), b"not a report").unwrap();
+        fs::write(dir.join("old.zip"), b"skip me").unwrap();
+
+        let err = export_reports_bundle(&dir).unwrap_err();
+        assert!(err.contains("No report files found"));
+
+        let missing = dir.join("does-not-exist");
+        assert!(export_reports_bundle(&missing).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_bundle_ignores_symlinks_pointing_outside_reports() {
+        let dir = temp_dir("bundle_symlink");
+        let outside = temp_dir("bundle_outside");
+        let secret = outside.join("secret.md");
+        fs::write(&secret, b"top secret").unwrap();
+        fs::write(dir.join("hardware-report.md"), b"# Ok").unwrap();
+
+        let link = dir.join("layerbench-escape.json");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&secret, &link).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&secret, &link).is_ok();
+
+        if linked {
+            let res = export_reports_bundle_at(&dir, "20261219-233701").unwrap();
+            assert_eq!(res.included_files, vec!["hardware-report.md".to_owned()]);
+            assert!(!res
+                .included_files
+                .iter()
+                .any(|f| f == "layerbench-escape.json"));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

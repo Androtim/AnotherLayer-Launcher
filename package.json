@@ -1,6 +1,6 @@
 {
   "name": "anotherlayer-launcher",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "description": "Desktop launcher for AnotherLayer compatibility runtime and LayerBench hardware checks",
   "license": "MIT OR Apache-2.0",

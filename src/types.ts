@@ -4,6 +4,48 @@ export type ThemePreference = "system" | "light" | "dark";
 
 export type TestKind = "quick" | "benchmark" | "soak";
 
+export type BenchmarkPreset = "standard" | "heavy" | "extreme";
+
+export interface BenchmarkPresetMeta {
+  id: BenchmarkPreset;
+  label: string;
+  shortLabel: string;
+  detail: string;
+  badge: string;
+  buttonLabel: string;
+}
+
+export const BENCHMARK_PRESETS: readonly BenchmarkPresetMeta[] = [
+  {
+    id: "standard",
+    label: "Standard",
+    shortLabel: "Standard",
+    detail: "102 checks, ~20s",
+    badge: "102 checks",
+    buttonLabel: "Run Standard (102 checks)",
+  },
+  {
+    id: "heavy",
+    label: "Heavy 4K",
+    shortLabel: "Heavy 4K",
+    detail: "Full RT, ~45s",
+    badge: "~45s",
+    buttonLabel: "Run Heavy 4K",
+  },
+  {
+    id: "extreme",
+    label: "Extreme 4K",
+    shortLabel: "Extreme 4K",
+    detail: "85% VRAM + RT, ~60s",
+    badge: "~60s",
+    buttonLabel: "Run Extreme 4K",
+  },
+] as const;
+
+export function getBenchmarkPresetMeta(preset: BenchmarkPreset): BenchmarkPresetMeta {
+  return BENCHMARK_PRESETS.find((p) => p.id === preset) ?? BENCHMARK_PRESETS[0];
+}
+
 export type TestRunPhase = "idle" | "running" | "done" | "cancelled" | "failed";
 
 export type AppRunPhase = "idle" | "running" | "exited" | "failed" | "stopped";
@@ -104,6 +146,7 @@ export interface ToolInstallState {
 export interface TestRunState {
   phase: TestRunPhase;
   kind: TestKind;
+  preset: BenchmarkPreset;
   progress: number;
   total: number;
   summaryTitle: string;
@@ -194,6 +237,15 @@ export interface ReportEntry {
   summary: string;
   previewText: string;
   isImage: boolean;
+}
+
+export interface ExportBundleResult {
+  fileName: string;
+  fullPath: string;
+  fileCount: number;
+  sizeBytes: number;
+  sizeLabel: string;
+  includedFiles: string[];
 }
 
 export interface LauncherSettings {

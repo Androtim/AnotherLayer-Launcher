@@ -14,7 +14,7 @@ import { bindRunEvents, renderRunPage } from "./pages/run";
 import { bindSettingsEvents, renderSettingsPage } from "./pages/settings";
 import { bindTestsEvents, renderTestsPage } from "./pages/tests";
 import { store } from "./state";
-import type { NavTab, ThemePreference } from "./types";
+import type { BenchmarkPreset, NavTab, ThemePreference } from "./types";
 
 function applyThemeAttribute(theme: ThemePreference): void {
   const isDark = resolveDarkMode(theme);
@@ -122,6 +122,8 @@ async function bootstrap(): Promise<void> {
   const themeParam = params.get("theme");
   const simRunParam = !isTauri() ? params.get("sim_run") : null;
   const simTestParam = !isTauri() ? params.get("sim_test") : null;
+  const presetParam = !isTauri() ? params.get("preset") : null;
+  const simBundleParam = !isTauri() ? params.get("sim_bundle") : null;
 
   const validTabs: NavTab[] = ["tests", "run", "plugins", "reports", "settings"];
   if (tabParam && validTabs.includes(tabParam as NavTab)) {
@@ -206,13 +208,43 @@ async function bootstrap(): Promise<void> {
     });
   }
 
-  if (simTestParam === "soak_running" || simTestParam === "quick_done") {
+  if (presetParam === "standard" || presetParam === "heavy" || presetParam === "extreme") {
+    store.mutate((draft) => {
+      draft.benchmarkPreset = presetParam as BenchmarkPreset;
+    });
+  }
+
+  if (simBundleParam === "1") {
+    store.mutate((draft) => {
+      draft.lastBundle = {
+        fileName: "anotherlayer-reports-20261219-233700.zip",
+        fullPath: "reports/anotherlayer-reports-20261219-233700.zip",
+        fileCount: 5,
+        sizeBytes: 1_940_000,
+        sizeLabel: "1.9 MB",
+        includedFiles: [
+          "compat-report.txt",
+          "gpu-soak.json",
+          "hardware-report.md",
+          "layerbench-report.json",
+          "layerbench_frame.png",
+        ],
+      };
+    });
+  }
+
+  if (
+    simTestParam === "soak_running" ||
+    simTestParam === "quick_done" ||
+    simTestParam === "bench_done"
+  ) {
     store.mutate((draft) => {
       draft.testRun =
         simTestParam === "soak_running"
           ? {
               phase: "running",
               kind: "soak",
+              preset: draft.benchmarkPreset,
               progress: 24,
               total: 102,
               summaryTitle: "30-Min Memory Soak in progress",
@@ -225,17 +257,40 @@ async function bootstrap(): Promise<void> {
               ],
               lastReportFile: null,
             }
-          : {
-              phase: "done",
-              kind: "quick",
-              progress: 102,
-              total: 102,
-              summaryTitle: "Quick Check passed",
-              summaryDetail:
-                "All checks passed. Saved hardware-report.md and any capture files in C:\\Users\\Example\\AppData\\Local\\AnotherLayer\\reports.",
-              logs: [],
-              lastReportFile: "hardware-report.md",
-            };
+          : simTestParam === "bench_done"
+            ? {
+                phase: "done",
+                kind: "benchmark",
+                preset: draft.benchmarkPreset,
+                progress: 102,
+                total: 102,
+                summaryTitle:
+                  draft.benchmarkPreset === "heavy"
+                    ? "Benchmark completed (Heavy 4K)"
+                    : draft.benchmarkPreset === "extreme"
+                      ? "Benchmark completed (Extreme 4K)"
+                      : "Benchmark completed (Standard)",
+                summaryDetail:
+                  draft.benchmarkPreset === "heavy"
+                    ? "Heavy 4K preset finished. Saved layerbench-report.json and layerbench_frame.png in reports/."
+                    : draft.benchmarkPreset === "extreme"
+                      ? "Extreme 4K preset finished. Saved layerbench-report.json and layerbench_frame.png in reports/."
+                      : "Standard preset finished. Saved layerbench-report.json and layerbench_frame.png in reports/.",
+                logs: [],
+                lastReportFile: "layerbench-report.json",
+              }
+            : {
+                phase: "done",
+                kind: "quick",
+                preset: draft.benchmarkPreset,
+                progress: 102,
+                total: 102,
+                summaryTitle: "Quick Check passed",
+                summaryDetail:
+                  "All checks passed. Saved hardware-report.md and any capture files in C:\\Users\\Example\\AppData\\Local\\AnotherLayer\\reports.",
+                logs: [],
+                lastReportFile: "hardware-report.md",
+              };
     });
   }
 

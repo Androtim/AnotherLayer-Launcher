@@ -1,4 +1,9 @@
 import { api, REPO_URLS } from "../api";
+import {
+  hasBundleableReports,
+  renderBundleFeedback,
+  runExportReportsBundle,
+} from "../components/bundle";
 import { openModal } from "../components/modal";
 import { iconSvg } from "../icons";
 import { store } from "../state";
@@ -6,7 +11,9 @@ import { esc } from "../utils/html";
 import { formatCoreBadge } from "../utils/version";
 
 export function renderReportsPage(): string {
-  const { reports, catalog } = store.get();
+  const { reports, catalog, bundleBusy } = store.get();
+  const canBundle = hasBundleableReports() && !bundleBusy;
+  const bundleFeedback = renderBundleFeedback();
 
   return `
     <div class="page-inner">
@@ -15,10 +22,14 @@ export function renderReportsPage(): string {
           <h1>Reports</h1>
           <span class="eyebrow">${esc(formatCoreBadge(catalog))}</span>
         </div>
-        <div class="flex">
+        <div class="page-header-actions">
+          <button type="button" class="btn-primary" data-action="export-reports-bundle" ${canBundle ? "" : "disabled"}>
+            ${iconSvg("archive")}
+            <span>${bundleBusy ? "Saving..." : "Save .zip bundle"}</span>
+          </button>
           <button type="button" data-action="open-reports-folder">
             ${iconSvg("folder")}
-            <span>Open folder</span>
+            <span>Open reports folder</span>
           </button>
           <button type="button" data-action="copy-all-reports" ${reports.length === 0 ? "disabled" : ""}>
             ${iconSvg("copy")}
@@ -27,7 +38,9 @@ export function renderReportsPage(): string {
         </div>
       </div>
 
-      <h2 class="section-title" style="margin-top: 4px;">reports/</h2>
+      ${bundleFeedback}
+
+      <h2 class="section-title" style="margin-top: 8px;">reports/</h2>
 
       <div class="panel">
         <div class="report-row report-header">
@@ -82,6 +95,10 @@ export function renderReportsPage(): string {
 }
 
 export function bindReportsEvents(root: HTMLElement): void {
+  root.querySelector('[data-action="export-reports-bundle"]')?.addEventListener("click", () => {
+    void runExportReportsBundle();
+  });
+
   root.querySelector('[data-action="open-reports-folder"]')?.addEventListener("click", async () => {
     await api.openReportsFolder();
     store.showToast("Opened reports/ folder");

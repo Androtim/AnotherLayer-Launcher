@@ -163,8 +163,58 @@ fn layerbench_exe(detected: Option<&str>) -> Result<PathBuf, String> {
 
 // Keep host paths out of the guest argument string. LayerBench can also
 // find its assets next to the executable when it runs in the reports folder.
+pub const BENCHMARK_OUTPUT_ARGS: &str =
+    "--out layerbench-report.json --screenshot layerbench_frame.png";
+
 const BENCHMARK_ARGS: &str =
     "--auto --out layerbench-report.json --screenshot layerbench_frame.png";
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BenchmarkPreset {
+    #[default]
+    Standard,
+    Heavy,
+    Extreme,
+}
+
+impl BenchmarkPreset {
+    pub fn from_opt_str(value: Option<&str>) -> Result<Self, String> {
+        let Some(raw) = value else {
+            return Ok(Self::Standard);
+        };
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "standard" | "std" => Ok(Self::Standard),
+            "heavy" | "heavy-4k" | "heavy4k" => Ok(Self::Heavy),
+            "extreme" | "extreme-4k" | "extreme4k" => Ok(Self::Extreme),
+            other => Err(format!(
+                "unknown benchmark preset `{other}` (expected standard, heavy, or extreme)"
+            )),
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Heavy => "Heavy 4K",
+            Self::Extreme => "Extreme 4K",
+        }
+    }
+
+    #[must_use]
+    pub const fn guest_args(self) -> &'static str {
+        match self {
+            Self::Standard => BENCHMARK_ARGS,
+            Self::Heavy => {
+                "--heavy --res 4k --auto --out layerbench-report.json --screenshot layerbench_frame.png"
+            }
+            Self::Extreme => {
+                "--preset extreme --res 4k --auto --out layerbench-report.json --screenshot layerbench_frame.png"
+            }
+        }
+    }
+}
 
 fn benchmark_dir(reports_dir: &Path) -> Result<PathBuf, String> {
     let dir = std::path::absolute(reports_dir)
@@ -251,30 +301,61 @@ pub fn hide_console_window(cmd: &mut Command) -> &mut Command {
 
 /// Formats the success title and detail shown after a test completes cleanly.
 #[must_use]
-pub fn format_test_finished_summary(kind: &str, saved_in: &str) -> (&'static str, String) {
+pub fn format_test_finished_summary(kind: &str, saved_in: &str) -> (String, String) {
+    format_test_finished_summary_with_preset(kind, BenchmarkPreset::Standard, saved_in)
+}
+
+/// Formats the success title and detail shown after a test completes, including the benchmark preset.
+#[must_use]
+pub fn format_test_finished_summary_with_preset(
+    kind: &str,
+    preset: BenchmarkPreset,
+    saved_in: &str,
+) -> (String, String) {
     let dir = saved_in.trim();
     let location = if dir.is_empty() { "reports/" } else { dir };
     match kind {
         "quick" => (
-            "Quick Check passed",
+            "Quick Check passed".to_owned(),
             format!(
                 "All checks passed. Saved hardware-report.md and any capture files in {location}."
             ),
         ),
-        "benchmark" => (
-            "Benchmark completed",
-            format!("Saved layerbench-report.json and layerbench_frame.png in {location}."),
-        ),
+        "benchmark" => {
+            let label = preset.label();
+            (
+                format!("Benchmark completed ({label})"),
+                format!(
+                    "{label} preset finished. Saved layerbench-report.json and layerbench_frame.png in {location}."
+                ),
+            )
+        }
         "soak" => (
-            "Memory Soak completed",
+            "Memory Soak completed".to_owned(),
             format!("Saved gpu-soak.json in {location}."),
         ),
-        _ => ("Test completed", format!("Saved in {location}.")),
+        _ => ("Test completed".to_owned(), format!("Saved in {location}.")),
     }
 }
 
 pub fn build_test_command(
     kind: &str,
+    al_run: &Path,
+    detected: Option<&str>,
+    reports_dir: &Path,
+) -> Result<Command, String> {
+    build_test_command_with_preset(
+        kind,
+        BenchmarkPreset::Standard,
+        al_run,
+        detected,
+        reports_dir,
+    )
+}
+
+pub fn build_test_command_with_preset(
+    kind: &str,
+    preset: BenchmarkPreset,
     al_run: &Path,
     detected: Option<&str>,
     reports_dir: &Path,
@@ -286,7 +367,7 @@ pub fn build_test_command(
         "benchmark" => cmd
             .arg("--exec")
             .arg(layerbench_exe(detected)?)
-            .args(["--guest-args", BENCHMARK_ARGS])
+            .args(["--guest-args", preset.guest_args()])
             .current_dir(benchmark_dir(reports_dir)?),
         "soak" => cmd.arg("--full-test"),
         other => return Err(format!("unknown test kind `{other}`")),
@@ -769,13 +850,103 @@ mod tests {
         assert!(detail.contains("C:\\Data\\reports"));
 
         let (b_title, b_detail) = format_test_finished_summary("benchmark", "reports/");
-        assert_eq!(b_title, "Benchmark completed");
+        assert_eq!(b_title, "Benchmark completed (Standard)");
+        assert!(b_detail.contains("Standard preset finished"));
         assert!(b_detail.contains("layerbench-report.json"));
         assert!(b_detail.contains("layerbench_frame.png"));
+
+        let (h_title, h_detail) =
+            format_test_finished_summary_with_preset("benchmark", BenchmarkPreset::Heavy, "out/");
+        assert_eq!(h_title, "Benchmark completed (Heavy 4K)");
+        assert!(h_detail.contains("Heavy 4K preset finished"));
+        assert!(h_detail.contains("out/"));
+
+        let (e_title, e_detail) = format_test_finished_summary_with_preset(
+            "benchmark",
+            BenchmarkPreset::Extreme,
+            "reports/",
+        );
+        assert_eq!(e_title, "Benchmark completed (Extreme 4K)");
+        assert!(e_detail.contains("Extreme 4K preset finished"));
 
         let (s_title, s_detail) = format_test_finished_summary("soak", "");
         assert_eq!(s_title, "Memory Soak completed");
         assert!(s_detail.contains("gpu-soak.json"));
         assert!(s_detail.contains("reports/"));
+    }
+
+    #[test]
+    fn parses_and_maps_benchmark_presets_to_layerbench_flags() {
+        assert_eq!(
+            BenchmarkPreset::from_opt_str(None).unwrap(),
+            BenchmarkPreset::Standard
+        );
+        assert_eq!(
+            BenchmarkPreset::from_opt_str(Some("")).unwrap(),
+            BenchmarkPreset::Standard
+        );
+        assert_eq!(
+            BenchmarkPreset::from_opt_str(Some("heavy")).unwrap(),
+            BenchmarkPreset::Heavy
+        );
+        assert_eq!(
+            BenchmarkPreset::from_opt_str(Some("heavy-4k")).unwrap(),
+            BenchmarkPreset::Heavy
+        );
+        assert_eq!(
+            BenchmarkPreset::from_opt_str(Some("extreme")).unwrap(),
+            BenchmarkPreset::Extreme
+        );
+        assert_eq!(
+            BenchmarkPreset::from_opt_str(Some("extreme-4k")).unwrap(),
+            BenchmarkPreset::Extreme
+        );
+        assert!(BenchmarkPreset::from_opt_str(Some("invalid-preset")).is_err());
+
+        assert_eq!(
+            BenchmarkPreset::Standard.guest_args(),
+            "--auto --out layerbench-report.json --screenshot layerbench_frame.png"
+        );
+        assert_eq!(
+            BenchmarkPreset::Heavy.guest_args(),
+            "--heavy --res 4k --auto --out layerbench-report.json --screenshot layerbench_frame.png"
+        );
+        assert_eq!(
+            BenchmarkPreset::Extreme.guest_args(),
+            "--preset extreme --res 4k --auto --out layerbench-report.json --screenshot layerbench_frame.png"
+        );
+
+        let root = std::path::absolute(std::env::temp_dir())
+            .unwrap()
+            .join(format!("al_preset_cmd_{}", std::process::id()));
+        let exe = root.join("LayerBench.exe");
+        let reports = root.join("reports");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&exe, b"test").unwrap();
+
+        for preset in [
+            BenchmarkPreset::Standard,
+            BenchmarkPreset::Heavy,
+            BenchmarkPreset::Extreme,
+        ] {
+            let cmd = build_test_command_with_preset(
+                "benchmark",
+                preset,
+                Path::new("al-run"),
+                exe.to_str(),
+                &reports,
+            )
+            .unwrap();
+            assert_eq!(
+                cmd.get_args().collect::<Vec<_>>(),
+                [
+                    "--exec",
+                    exe.to_str().unwrap(),
+                    "--guest-args",
+                    preset.guest_args(),
+                ]
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

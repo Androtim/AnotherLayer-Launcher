@@ -15,8 +15,8 @@ mod desktop_app {
     use crate::installer::{self, DetectedTools, InstallResult};
     use crate::plugins::{self, InstalledPlugin, RepoValidationResult};
     use crate::profiles::{self, LauncherSettings};
-    use crate::reports::{self, ReportEntry};
-    use crate::runner::{self, AppProfile, LaunchResult, ProcessTracker};
+    use crate::reports::{self, ExportBundleResult, ReportEntry};
+    use crate::runner::{self, AppProfile, BenchmarkPreset, LaunchResult, ProcessTracker};
     use crate::updater::{self, UpdateCheckResult};
     use serde::Serialize;
     use std::fs;
@@ -237,7 +237,9 @@ mod desktop_app {
         app: AppHandle,
         state: State<'_, LauncherState>,
         kind: String,
+        preset: Option<String>,
     ) -> Result<(), String> {
+        let bench_preset = BenchmarkPreset::from_opt_str(preset.as_deref())?;
         let cfg = current_settings(&state);
         let tracker = state.tracker.clone();
         let busy = Arc::clone(&state.benchmark_busy);
@@ -252,8 +254,9 @@ mod desktop_app {
                     .transpose()?;
                 let al_run =
                     runner::resolve_al_run_path(detected.al_run_path.as_deref(), &cfg.al_run_path)?;
-                let mut cmd = runner::build_test_command(
+                let mut cmd = runner::build_test_command_with_preset(
                     &kind,
+                    bench_preset,
                     &al_run,
                     detected.layer_bench_path.as_deref(),
                     benchmark
@@ -322,8 +325,7 @@ mod desktop_app {
                 "reports/"
             };
             let (summary_title, summary_detail) = if ok {
-                let (title, detail) = runner::format_test_finished_summary(&kind, saved_in);
-                (title.to_owned(), detail)
+                runner::format_test_finished_summary_with_preset(&kind, bench_preset, saved_in)
             } else {
                 (
                     "Test exited with errors".to_owned(),
@@ -537,6 +539,14 @@ mod desktop_app {
     }
 
     #[tauri::command]
+    fn export_reports_bundle(
+        state: State<'_, LauncherState>,
+    ) -> Result<ExportBundleResult, String> {
+        let cfg = current_settings(&state);
+        reports::export_reports_bundle(PathBuf::from(&cfg.reports_dir).as_path())
+    }
+
+    #[tauri::command]
     fn open_reports_folder(state: State<'_, LauncherState>) -> Result<(), String> {
         let cfg = current_settings(&state);
         let dir = PathBuf::from(&cfg.reports_dir);
@@ -682,6 +692,7 @@ mod desktop_app {
                 uninstall_plugins,
                 list_reports,
                 delete_report,
+                export_reports_bundle,
                 open_reports_folder,
                 load_settings,
                 save_settings,

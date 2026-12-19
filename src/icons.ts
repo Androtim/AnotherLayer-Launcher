@@ -75,6 +75,7 @@ const ICON_PATHS = {
   info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4m0-4h.01",
   close: "M18 6L6 18M6 6l12 12",
   refresh: "M21 12a9 9 0 1 1-2.64-6.36L21 8m0-5v5h-5",
+  archive: "M3 4h18v4H3zM5 8v12h14V8M10 12h4",
 } as const;
 
 export type IconName = keyof typeof ICON_PATHS;

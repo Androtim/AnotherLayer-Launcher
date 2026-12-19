@@ -1,7 +1,9 @@
 import type {
   AppProfile,
   AppRunState,
+  BenchmarkPreset,
   DetectedTools,
+  ExportBundleResult,
   HardwareStatus,
   InstalledPlugin,
   LauncherSettings,
@@ -23,6 +25,7 @@ export interface AppState {
   tools: DetectedTools | null;
   installState: ToolInstallState;
   testRun: TestRunState;
+  benchmarkPreset: BenchmarkPreset;
   appRun: AppRunState;
   profiles: AppProfile[];
   selectedProfileId: string;
@@ -34,6 +37,9 @@ export interface AppState {
   pluginSearchQuery: string;
   pluginFindError: string | null;
   reports: ReportEntry[];
+  lastBundle: ExportBundleResult | null;
+  bundleBusy: boolean;
+  bundleError: string | null;
   settings: LauncherSettings;
   updateCheck: UpdateCheckResult | null;
   toastMessage: string;
@@ -117,6 +123,7 @@ export const INITIAL_STATE: AppState = {
   testRun: {
     phase: "idle",
     kind: "quick",
+    preset: "standard",
     progress: 0,
     total: 102,
     summaryTitle: "",
@@ -124,6 +131,7 @@ export const INITIAL_STATE: AppState = {
     logs: [],
     lastReportFile: null,
   },
+  benchmarkPreset: "standard",
   appRun: {
     phase: "idle",
     profileName: "",
@@ -175,8 +183,8 @@ export const INITIAL_STATE: AppState = {
         notes: `Public Alpha ${DEFAULT_CORE_VERSION} with LayerBench v0.4.1 support.`,
       },
       launcher: {
-        version: "0.1.4",
-        tag: "v0.1.4",
+        version: "0.1.5",
+        tag: "v0.1.5",
         releaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases",
         notes: null,
       },
@@ -196,6 +204,9 @@ export const INITIAL_STATE: AppState = {
   pluginSearchQuery: "",
   pluginFindError: null,
   reports: [],
+  lastBundle: null,
+  bundleBusy: false,
+  bundleError: null,
   settings: {
     theme: "light",
     language: "English",

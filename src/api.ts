@@ -4,7 +4,9 @@ import type {
   AppProfile,
   BannerItem,
   BannerSeverity,
+  BenchmarkPreset,
   DetectedTools,
+  ExportBundleResult,
   HardwareStatus,
   InstallAndHardwarePayload,
   InstalledPlugin,
@@ -20,9 +22,10 @@ import type {
   TestKind,
   UpdateCheckResult,
 } from "./types";
+import { getBenchmarkPresetMeta } from "./types";
 import { DEFAULT_CORE_VERSION, formatCoreBadge } from "./utils/version";
 
-export const LAUNCHER_VERSION = "0.1.4";
+export const LAUNCHER_VERSION = "0.1.5";
 
 export const REPO_URLS = {
   anotherLayer: "https://github.com/Androtim/AnotherLayer",
@@ -82,6 +85,15 @@ const DEMO_REPORTS: ReportEntry[] = [
     summary: "hardware-report.md · Quick Check passed · Intel Arc B580 (12 GB) · 14:24",
     previewText:
       "# AnotherLayer Quick Check\nGPU: Intel Arc B580 (12 GB)\nVulkan: 1.4.364\nAudio: WASAPI 48000 Hz 2ch\nInput: Ready\nResult: Passed (300/300 frames)",
+    isImage: false,
+  },
+  {
+    fileName: "compat-report.txt",
+    savedLabel: "Today, 14:24",
+    sizeLabel: "4 KB",
+    statusLabel: "Passed",
+    summary: "compat-report.txt · Passed · 4 KB",
+    previewText: "Compatibility check passed.\nVulkan 1.4.364 ready.",
     isImage: false,
   },
   {
@@ -558,7 +570,11 @@ export const api = {
     return "LayerBench.exe";
   },
 
-  async startTest(kind: TestKind, handlers: TestStreamHandlers): Promise<UnlistenFn> {
+  async startTest(
+    kind: TestKind,
+    handlers: TestStreamHandlers,
+    preset: BenchmarkPreset = "standard"
+  ): Promise<UnlistenFn> {
     if (isTauri()) {
       const unlistenProg = await listen<{ progress: number; total: number; line: string }>(
         "test-progress",
@@ -579,7 +595,7 @@ export const api = {
           event.payload.reportFile
         );
       });
-      await invoke("start_test", { kind });
+      await invoke("start_test", { kind, preset });
       return () => {
         unlistenProg();
         unlistenDone();
@@ -589,11 +605,12 @@ export const api = {
     window.clearInterval(demoTimer);
     let step = 0;
     const total = 102;
+    const presetMeta = getBenchmarkPresetMeta(preset);
     const label =
       kind === "quick"
         ? "Quick Check"
         : kind === "benchmark"
-          ? "LayerBench"
+          ? `LayerBench (${presetMeta.label})`
           : "30-Min Memory Soak";
     demoTimer = window.setInterval(() => {
       step += 6;
@@ -613,13 +630,13 @@ export const api = {
         kind === "quick"
           ? "Quick Check passed"
           : kind === "benchmark"
-            ? "Benchmark completed"
+            ? `Benchmark completed (${presetMeta.label})`
             : "Memory Soak completed";
       const detail =
         kind === "quick"
           ? `All checks passed. Saved hardware-report.md and any capture files in reports/ (${now}).`
           : kind === "benchmark"
-            ? `Saved layerbench-report.json and layerbench_frame.png in reports/ (${now}).`
+            ? `${presetMeta.label} preset finished. Saved layerbench-report.json and layerbench_frame.png in reports/ (${now}).`
             : `Saved gpu-soak.json in reports/ (${now}).`;
       handlers.onFinished(true, title, detail, reportFile);
     }, 90);
@@ -824,6 +841,42 @@ export const api = {
       return;
     }
     demoReportsState = demoReportsState.filter((r) => r.fileName !== fileName);
+  },
+
+  async exportReportsBundle(): Promise<ExportBundleResult> {
+    if (isTauri()) {
+      return invoke<ExportBundleResult>("export_reports_bundle");
+    }
+    const bundleable = demoReportsState.filter((r) => !r.fileName.toLowerCase().endsWith(".zip"));
+    if (bundleable.length === 0) {
+      throw new Error(
+        "No report files found in reports/ to bundle yet. Run Quick Check or Benchmark first."
+      );
+    }
+    const fileName = "anotherlayer-reports-20261219-233700.zip";
+    const result: ExportBundleResult = {
+      fileName,
+      fullPath: `reports/${fileName}`,
+      fileCount: bundleable.length,
+      sizeBytes: 1_940_000,
+      sizeLabel: "1.9 MB",
+      includedFiles: bundleable.map((r) => r.fileName).sort(),
+    };
+    if (!demoReportsState.some((r) => r.fileName === fileName)) {
+      demoReportsState = [
+        ...demoReportsState,
+        {
+          fileName,
+          savedLabel: "Just now",
+          sizeLabel: result.sizeLabel,
+          statusLabel: "Saved",
+          summary: `${fileName} · Saved · ${result.sizeLabel}`,
+          previewText: `Report bundle archive (${result.sizeLabel}) in reports/${fileName}`,
+          isImage: false,
+        },
+      ];
+    }
+    return result;
   },
 
   async openReportsFolder(): Promise<void> {

@@ -61,7 +61,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 
 ## Thanks & Credits
 
-Thanks to everyone testing hardware, reporting bugs, and contributing across [AnotherLayer](https://github.com/Androtim/AnotherLayer/blob/main/CREDITS.md) and `AnotherLayer-Launcher`.
+Thanks to everyone testing hardware, reporting bugs, and contributing across [AnotherLayer](https://github.com/Androtim/AnotherLayer/blob/main/CREDITS.md) and `AnotherLayer-Launcher`:
+
+- **[@Duty188](https://github.com/Duty188)** - Resolved detected Windows `LayerBench.exe` paths across Run App and Tests, moved default `reports/` to local app data, added atomic report staging and failed-check previews, preserved native Linux LayerBench installs alongside Windows guest binaries, and verified both launch paths on Linux + RTX 4070 ([#2](https://github.com/Androtim/AnotherLayer-Launcher/pull/2), closing [#1](https://github.com/Androtim/AnotherLayer-Launcher/issues/1)).
 
 ## License
 

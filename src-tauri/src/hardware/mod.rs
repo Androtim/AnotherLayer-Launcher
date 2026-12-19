@@ -160,27 +160,15 @@ fn extract_compat_json_block(raw: &str) -> &str {
     raw.trim()
 }
 
-/// Locates `LayerBench.exe` / `LayerBench` next to the launcher or in common paths.
+/// Locates the Windows guest at the configured path or in common folders.
 #[must_use]
 pub fn discover_layerbench(custom_path: Option<&str>) -> Option<String> {
-    if let Some(p) = custom_path {
-        if !p.trim().is_empty() && Path::new(p).is_file() {
-            return Some(p.to_owned());
-        }
-    }
-    let candidates = [
-        "LayerBench.exe",
-        "./LayerBench.exe",
-        "../LayerBench/LayerBench.exe",
-        "LayerBench",
-        "./LayerBench",
-    ];
-    for c in candidates {
-        if Path::new(c).is_file() {
-            return Some(c.to_owned());
-        }
-    }
-    None
+    custom_path
+        .map(str::trim)
+        .into_iter()
+        .chain(["LayerBench.exe", "../LayerBench/LayerBench.exe"])
+        .find(|path| installer::is_layerbench_exe(Path::new(path)))
+        .map(str::to_owned)
 }
 
 /// Probes hardware by invoking `al-run --compat-report --no-save` if available.

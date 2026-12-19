@@ -1,6 +1,15 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+pub const BENCHMARK_REPORT: &str = "layerbench-report.json";
+
+// Failed checks can also produce a report. A launch error can leave an old one.
+pub fn benchmark_modified(reports_dir: &Path) -> Option<SystemTime> {
+    let path = ensure_report_file_contained(reports_dir, BENCHMARK_REPORT).ok()?;
+    fs::metadata(path).ok()?.modified().ok()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

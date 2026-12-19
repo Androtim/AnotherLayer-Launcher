@@ -285,8 +285,23 @@ export function bindSettingsEvents(root: HTMLElement): void {
     updateSettings({ alRunPath: (e.target as HTMLInputElement).value });
   });
 
-  root.querySelector<HTMLInputElement>("#setting-reports-dir")?.addEventListener("input", (e) => {
-    updateSettings({ reportsDir: (e.target as HTMLInputElement).value });
+  const reportsDir = root.querySelector<HTMLInputElement>("#setting-reports-dir");
+  reportsDir?.addEventListener("input", (e) => {
+    // Keep focus while typing and discard entries from the previous directory.
+    const settings = { ...store.get().settings, reportsDir: (e.target as HTMLInputElement).value };
+    store.setQuiet({ settings, reports: [] });
+  });
+  reportsDir?.addEventListener("change", async () => {
+    const settings = store.get().settings;
+    try {
+      await api.saveSettings(settings);
+      const reports = await api.listReports();
+      if (store.get().settings.reportsDir !== settings.reportsDir) return;
+      if (store.get().activeTab === "settings") store.setQuiet({ reports });
+      else store.update({ reports });
+    } catch (err) {
+      store.showToast(`Cannot update the reports folder: ${String(err)}`);
+    }
   });
 
   root.querySelector<HTMLInputElement>("#setting-plugins-dir")?.addEventListener("input", (e) => {

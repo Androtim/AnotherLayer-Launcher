@@ -10,15 +10,19 @@ import type {
   InstalledPlugin,
   InstallProgress,
   LauncherSettings,
+  LaunchResult,
   OfficialPluginEntry,
   ReleaseInfo,
   RemoteCatalog,
   ReportEntry,
+  RunDonePayload,
+  RunLogPayload,
   TestKind,
   UpdateCheckResult,
 } from "./types";
+import { DEFAULT_CORE_VERSION, formatCoreBadge } from "./utils/version";
 
-export const LAUNCHER_VERSION = "0.1.2";
+export const LAUNCHER_VERSION = "0.1.3-alpha.1";
 
 export const REPO_URLS = {
   anotherLayer: "https://github.com/Androtim/AnotherLayer",
@@ -116,16 +120,16 @@ const DEMO_CATALOG: RemoteCatalog = {
   updatedAt: "2026-12-18T21:00:00Z",
   latest: {
     core: {
-      version: "Build 2",
-      tag: "build-2",
-      releaseUrl: "https://github.com/Androtim/AnotherLayer/releases/tag/build-2",
-      notes: "Public Alpha Build 2 with LayerBench v0.4.1 support.",
+      version: DEFAULT_CORE_VERSION,
+      tag: "build-3",
+      releaseUrl: "https://github.com/Androtim/AnotherLayer/releases",
+      notes: `Public Alpha ${DEFAULT_CORE_VERSION} with LayerBench v0.4.1 support.`,
     },
     launcher: {
       version: LAUNCHER_VERSION,
       tag: `v${LAUNCHER_VERSION}`,
       releaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases",
-      notes: "Adds 1-click SHA-256 verified installs and fixes Windows live banner sync.",
+      notes: "Fixes Run App working directory and live launch logs, plus dynamic version badges.",
     },
     layerbench: {
       version: "0.4.1",
@@ -286,8 +290,15 @@ function mapWireCatalog(raw: WireRemoteCatalog): RemoteCatalog {
 }
 
 let demoTimer: number | undefined;
+let demoRunTimer: number | undefined;
+let demoRunDoneHandler: ((payload: RunDonePayload) => void) | null = null;
 let demoReportsState = [...DEMO_REPORTS];
 let demoPluginsState = DEMO_PLUGINS.map((p) => ({ ...p }));
+
+export interface RunStreamHandlers {
+  onLog: (payload: RunLogPayload) => void;
+  onDone: (payload: RunDonePayload) => void;
+}
 
 export interface TestStreamHandlers {
   onProgress: (progress: number, total: number, logLine: string) => void;
@@ -412,12 +423,12 @@ export const api = {
     return {
       install: {
         tool: "anotherlayer",
-        version: "AnotherLayer Build 2 (Public Alpha)",
-        tag: "build-2",
+        version: `AnotherLayer ${DEFAULT_CORE_VERSION} (Public Alpha)`,
+        tag: "build-3",
         installedPath: alPath,
         sha256Verified: true,
         sha256: "c9285bded180a4d1222ed85b6662ae98a4a02ccbc8a22403f1d5b7ec2821fe00",
-        assetName: "AnotherLayer-build-2-windows-x86_64.zip",
+        assetName: "AnotherLayer-build-3-windows-x86_64.zip",
       },
       hardware: {
         gpuName: "Intel Arc B580",
@@ -446,7 +457,7 @@ export const api = {
       settings: {
         theme: "light",
         language: "English",
-        coreBuildLabel: "Public Alpha · Build 2",
+        coreBuildLabel: formatCoreBadge(DEMO_CATALOG),
         alRunPath: alPath,
         layerBenchPath: "",
         reportsDir: "reports/",
@@ -522,7 +533,7 @@ export const api = {
       settings: {
         theme: "light",
         language: "English",
-        coreBuildLabel: "Public Alpha · Build 2",
+        coreBuildLabel: formatCoreBadge(DEMO_CATALOG),
         alRunPath: alPath,
         layerBenchPath: lbPath,
         reportsDir: "reports/",
@@ -638,13 +649,103 @@ export const api = {
     return null;
   },
 
-  async launchApp(profile: AppProfile, safeMode: boolean): Promise<string> {
+  async launchApp(
+    profile: AppProfile,
+    safeMode: boolean,
+    handlers: RunStreamHandlers
+  ): Promise<{ result: LaunchResult; unlisten: UnlistenFn }> {
     if (isTauri()) {
-      return invoke<string>("launch_app", { profile, safeMode });
+      const unlistenLog = await listen<RunLogPayload>("run:log", (event) => {
+        handlers.onLog(event.payload);
+      });
+      const unlistenDone = await listen<RunDonePayload>("run:done", (event) => {
+        handlers.onDone(event.payload);
+      });
+      const unlisten = () => {
+        unlistenLog();
+        unlistenDone();
+      };
+      try {
+        const result = await invoke<LaunchResult>("launch_app", { profile, safeMode });
+        return { result, unlisten };
+      } catch (err) {
+        unlisten();
+        throw err;
+      }
     }
-    return safeMode
-      ? `Demo preview: would launch ${profile.name} in Safe Mode (plugins off).`
-      : `Demo preview: would launch ${profile.name} via al-run.`;
+
+    window.clearInterval(demoRunTimer);
+    const workingDir = profile.executablePath.includes("\\")
+      ? profile.executablePath.slice(0, profile.executablePath.lastIndexOf("\\"))
+      : profile.executablePath.includes("/")
+        ? profile.executablePath.slice(0, profile.executablePath.lastIndexOf("/"))
+        : null;
+    const result: LaunchResult = {
+      pid: 48120,
+      workingDir,
+      message: safeMode
+        ? `Demo preview: launched ${profile.name} in Safe Mode (plugins off).`
+        : `Demo preview: launched ${profile.name} via al-run.`,
+    };
+    const simMode = previewParams().get("sim_run") || "ok";
+    const lines: RunLogPayload[] =
+      simMode === "fail"
+        ? [
+            { stream: "stdout", line: `[al-run] Starting ${profile.executablePath}` },
+            { stream: "stdout", line: `[al-run] Working directory: ${workingDir ?? "(default)"}` },
+            { stream: "stdout", line: "[vulkan] Initialized Intel Arc B580 (Vulkan 1.4.364)" },
+            { stream: "stderr", line: "[loader] Missing sibling library: d3dcompiler_47.dll" },
+            { stream: "stderr", line: "[al-run] Guest process exited unexpectedly (code 1)" },
+          ]
+        : [
+            { stream: "stdout", line: `[al-run] Starting ${profile.executablePath}` },
+            { stream: "stdout", line: `[al-run] Working directory: ${workingDir ?? "(default)"}` },
+            { stream: "stdout", line: "[vulkan] Initialized Intel Arc B580 (Vulkan 1.4.364)" },
+            { stream: "stdout", line: "[audio] WASAPI 48000 Hz stereo stream ready" },
+            { stream: "stdout", line: `[runtime] ${safeMode ? "Safe Mode: plugins disabled" : "Loaded 1 verified plugin"}` },
+            { stream: "stdout", line: "[runtime] Swapchain created: 1920x1080 BGRA8 (mailbox)" },
+            { stream: "stderr", line: "[compat] Warning: optional telemetry hook skipped" },
+            { stream: "stdout", line: "[runtime] Running smoothly (60.0 FPS)" },
+          ];
+
+    let idx = 0;
+    demoRunDoneHandler = handlers.onDone;
+    demoRunTimer = window.setInterval(() => {
+      if (idx < lines.length) {
+        handlers.onLog(lines[idx]);
+        idx += 1;
+        return;
+      }
+      window.clearInterval(demoRunTimer);
+      demoRunTimer = undefined;
+      demoRunDoneHandler = null;
+      handlers.onDone(
+        simMode === "fail"
+          ? { exitCode: 1, durationMs: 1420, error: null }
+          : { exitCode: 0, durationMs: 2840, error: null }
+      );
+    }, 160);
+
+    return {
+      result,
+      unlisten: () => {
+        window.clearInterval(demoRunTimer);
+        demoRunTimer = undefined;
+        demoRunDoneHandler = null;
+      },
+    };
+  },
+
+  async stopApp(): Promise<void> {
+    if (isTauri()) {
+      await invoke("stop_app");
+      return;
+    }
+    window.clearInterval(demoRunTimer);
+    demoRunTimer = undefined;
+    const done = demoRunDoneHandler;
+    demoRunDoneHandler = null;
+    done?.({ exitCode: null, durationMs: 900, error: "Stopped by user." });
   },
 
   async listPlugins(): Promise<InstalledPlugin[]> {
@@ -755,10 +856,11 @@ export const api = {
     if (isTauri()) {
       return invoke<UpdateCheckResult>("check_for_updates");
     }
+    const badge = formatCoreBadge(DEMO_CATALOG);
     return {
       upToDate: true,
-      currentLabel: `Launcher v${LAUNCHER_VERSION} · Public Alpha · Build 2`,
-      latestLabel: `v${LAUNCHER_VERSION} / Build 2`,
+      currentLabel: `Launcher v${LAUNCHER_VERSION} · ${badge}`,
+      latestLabel: `v${LAUNCHER_VERSION} / ${DEFAULT_CORE_VERSION}`,
       releaseUrl: REPO_URLS.anotherLayerReleases,
       note: "Both Launcher and AnotherLayer core match the latest release. Updates never install silently.",
       launcherUpToDate: true,
@@ -766,7 +868,7 @@ export const api = {
       launcherLatestVersion: DEMO_CATALOG.latest.launcher.version,
       launcherReleaseUrl: DEMO_CATALOG.latest.launcher.releaseUrl,
       coreUpToDate: true,
-      coreCurrentLabel: "Public Alpha · Build 2",
+      coreCurrentLabel: badge,
       coreLatestVersion: DEMO_CATALOG.latest.core.version,
       coreReleaseUrl: DEMO_CATALOG.latest.core.releaseUrl,
       catalogSource: DEMO_CATALOG.source,

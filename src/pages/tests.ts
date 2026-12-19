@@ -10,6 +10,7 @@ import { iconSvg } from "../icons";
 import { store } from "../state";
 import type { TestKind } from "../types";
 import { esc } from "../utils/html";
+import { formatCoreBadge } from "../utils/version";
 
 let activeUnlisten: (() => void) | null = null;
 
@@ -231,7 +232,7 @@ export function renderTestsPage(): string {
           <h1>Test your hardware</h1>
           <p>Start with Quick Check. You can run a longer test whenever you like.</p>
         </div>
-        <span class="eyebrow">Public Alpha · Build 2</span>
+        <span class="eyebrow">${esc(formatCoreBadge(catalog))}</span>
       </div>
 
       ${renderCoreSetupCard()}

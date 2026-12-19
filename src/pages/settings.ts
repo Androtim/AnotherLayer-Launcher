@@ -10,6 +10,7 @@ import { iconSvg } from "../icons";
 import { store } from "../state";
 import type { LauncherSettings, ThemePreference } from "../types";
 import { esc } from "../utils/html";
+import { formatCoreBadge, getCoreVersion } from "../utils/version";
 
 export function renderSettingsPage(): string {
   const { settings, updateCheck, hardware, tools, catalog, installState } = store.get();
@@ -25,7 +26,7 @@ export function renderSettingsPage(): string {
         <div class="page-header-copy">
           <h1>Settings</h1>
         </div>
-        <span class="eyebrow">Public Alpha · Build 2</span>
+        <span class="eyebrow">${esc(formatCoreBadge(catalog))}</span>
       </div>
 
       <h2 class="section-title" style="margin-top: 8px;">Appearance</h2>
@@ -57,7 +58,7 @@ export function renderSettingsPage(): string {
         <div class="row">
           ${iconSvg("cube")}
           <div class="row-copy">
-            <b>AnotherLayer core · Build 2</b>
+            <b>AnotherLayer core · ${esc(getCoreVersion(catalog))}</b>
             <p>Launcher v${LAUNCHER_VERSION} · Updates require your approval and SHA-256 verification. Never silent.</p>
           </div>
           <button type="button" data-action="check-updates">Check for updates</button>

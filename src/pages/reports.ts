@@ -3,15 +3,17 @@ import { openModal } from "../components/modal";
 import { iconSvg } from "../icons";
 import { store } from "../state";
 import { esc } from "../utils/html";
+import { formatCoreBadge } from "../utils/version";
 
 export function renderReportsPage(): string {
-  const { reports } = store.get();
+  const { reports, catalog } = store.get();
 
   return `
     <div class="page-inner">
       <div class="page-header">
         <div class="page-header-copy">
           <h1>Reports</h1>
+          <span class="eyebrow">${esc(formatCoreBadge(catalog))}</span>
         </div>
         <div class="flex">
           <button type="button" data-action="open-reports-folder">

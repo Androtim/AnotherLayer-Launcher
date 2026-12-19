@@ -1,9 +1,15 @@
 import { startCoreInstall } from "../components/install";
 import { iconSvg } from "../icons";
-import type { HardwareStatus, ToolInstallState } from "../types";
+import type { HardwareStatus, RemoteCatalog, ToolInstallState } from "../types";
 import { esc } from "../utils/html";
+import { formatCoreBadge } from "../utils/version";
 
-export function renderStatusBar(hardware: HardwareStatus, installState: ToolInstallState): string {
+export function renderStatusBar(
+  hardware: HardwareStatus,
+  installState: ToolInstallState,
+  catalog?: RemoteCatalog | null
+): string {
+  const coreBadge = esc(formatCoreBadge(catalog));
   if (!hardware.probeComplete) {
     return `
       <footer class="statusbar" role="status">
@@ -11,7 +17,7 @@ export function renderStatusBar(hardware: HardwareStatus, installState: ToolInst
           ${iconSvg("chip")}
           <span>Checking hardware...</span>
         </div>
-        <span class="statusbar-meta">Public Alpha · Build 2</span>
+        <span class="statusbar-meta">${coreBadge}</span>
       </footer>
     `;
   }
@@ -35,7 +41,7 @@ export function renderStatusBar(hardware: HardwareStatus, installState: ToolInst
             ${busy ? `Installing (${installState.percent}%)` : "Install AnotherLayer"}
           </button>
         </div>
-        <span class="statusbar-meta">Public Alpha · Build 2</span>
+        <span class="statusbar-meta">${coreBadge}</span>
       </footer>
     `;
   }
@@ -72,7 +78,7 @@ export function renderStatusBar(hardware: HardwareStatus, installState: ToolInst
             : `<span class="badge badge-muted">Installed</span>`
         }
       </div>
-      <span class="statusbar-meta">Public Alpha · Build 2</span>
+      <span class="statusbar-meta">${coreBadge}</span>
     </footer>
   `;
 }

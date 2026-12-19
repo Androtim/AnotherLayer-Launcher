@@ -1,7 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +25,60 @@ pub struct AppProfile {
 pub struct BuiltCommand {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunLogEvent {
+    pub line: String,
+    pub stream: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunDoneEvent {
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchResult {
+    pub pid: u32,
+    pub working_dir: Option<String>,
+    pub message: String,
+}
+
+/// Extracts a non-empty parent directory component from an executable path.
+#[must_use]
+pub fn extract_parent_dir(executable_path: &str) -> Option<PathBuf> {
+    let trimmed = executable_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parent = Path::new(trimmed).parent()?;
+    if parent.as_os_str().is_empty() {
+        return None;
+    }
+    Some(parent.to_path_buf())
+}
+
+/// Resolves the working directory for launching a guest executable.
+/// Returns the executable's parent directory when it exists on disk, or `None` to fall back cleanly.
+#[must_use]
+pub fn resolve_launch_working_dir(executable_path: &str) -> Option<PathBuf> {
+    extract_parent_dir(executable_path).filter(|p| p.is_dir())
+}
+
+/// Returns a clear user-facing error when `al-run` is not installed yet.
+#[must_use]
+pub fn build_missing_al_run_message(al_run: &str) -> String {
+    let target = al_run.trim();
+    let label = if target.is_empty() { "al-run" } else { target };
+    format!(
+        "AnotherLayer core (al-run) is not installed yet (looked for `{label}`). Open the Tests tab and click \"Install Latest AnotherLayer\" to install it in 1 click."
+    )
 }
 
 /// Validates and builds safe CLI arguments and environment overrides for `al-run`.
@@ -110,8 +168,13 @@ impl ProcessTracker {
     }
 
     pub fn spawn_piped(&self, bin: &str, args: &[&str]) -> Result<Child, String> {
-        let child = Command::new(bin)
-            .args(args)
+        let mut cmd = Command::new(bin);
+        cmd.args(args);
+        self.spawn_command_piped(cmd, bin)
+    }
+
+    pub fn spawn_command_piped(&self, mut cmd: Command, bin: &str) -> Result<Child, String> {
+        let child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -121,6 +184,11 @@ impl ProcessTracker {
             *guard = Some(child.id());
         }
         Ok(child)
+    }
+
+    #[must_use]
+    pub fn active_pid(&self) -> Option<u32> {
+        self.active_pid.lock().ok().and_then(|g| *g)
     }
 
     pub fn clear(&self) {
@@ -151,6 +219,85 @@ impl ProcessTracker {
             }
         }
         Ok(())
+    }
+}
+
+fn stream_pipe_lines<R: Read + Send + 'static>(
+    pipe: R,
+    stream: &'static str,
+    tx: mpsc::Sender<RunLogEvent>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let mut reader = BufReader::new(pipe);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                        buf.pop();
+                    }
+                    let line = String::from_utf8_lossy(&buf).into_owned();
+                    if tx
+                        .send(RunLogEvent {
+                            line,
+                            stream: stream.to_owned(),
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// Drains stdout and stderr line-by-line until the child exits, clearing the tracked PID afterward.
+pub fn monitor_child_process<FLog>(
+    mut child: Child,
+    tracker: &ProcessTracker,
+    mut on_log: FLog,
+) -> RunDoneEvent
+where
+    FLog: FnMut(RunLogEvent),
+{
+    let started = Instant::now();
+    let (tx, rx) = mpsc::channel::<RunLogEvent>();
+
+    let mut handles = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        handles.push(stream_pipe_lines(stdout, "stdout", tx.clone()));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        handles.push(stream_pipe_lines(stderr, "stderr", tx.clone()));
+    }
+    drop(tx);
+
+    for ev in rx {
+        on_log(ev);
+    }
+
+    for handle in handles {
+        let _ = handle.join();
+    }
+
+    let wait_res = child.wait();
+    tracker.clear();
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    match wait_res {
+        Ok(status) => RunDoneEvent {
+            exit_code: status.code(),
+            duration_ms,
+            error: None,
+        },
+        Err(err) => RunDoneEvent {
+            exit_code: None,
+            duration_ms,
+            error: Some(err.to_string()),
+        },
     }
 }
 
@@ -225,5 +372,118 @@ mod tests {
         );
         assert_eq!(build_test_args("soak").unwrap(), vec!["--full-test"]);
         assert!(build_test_args("unknown").is_err());
+    }
+
+    #[test]
+    fn extracts_parent_dir_and_handles_bare_filenames() {
+        assert_eq!(extract_parent_dir(""), None);
+        assert_eq!(extract_parent_dir("   "), None);
+        assert_eq!(extract_parent_dir("app.exe"), None);
+
+        let nested = std::env::temp_dir().join("al_parent_test").join("app.exe");
+        let extracted = extract_parent_dir(&nested.to_string_lossy());
+        assert_eq!(
+            extracted.as_deref(),
+            Some(std::env::temp_dir().join("al_parent_test").as_path())
+        );
+    }
+
+    #[test]
+    fn resolves_launch_working_dir_only_when_directory_exists() {
+        let base = std::env::temp_dir().join(format!("al_launch_cwd_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("create temp dir");
+        let exe_path = base.join("game.exe");
+
+        assert_eq!(
+            resolve_launch_working_dir(&exe_path.to_string_lossy()).as_deref(),
+            Some(base.as_path())
+        );
+
+        let missing = base.join("missing_sub").join("game.exe");
+        assert_eq!(resolve_launch_working_dir(&missing.to_string_lossy()), None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn streams_stdout_stderr_and_exit_code_zero() {
+        let tracker = ProcessTracker::new();
+        let cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "echo hello-out && echo hello-err 1>&2"]);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args(["-c", "echo hello-out; echo hello-err >&2"]);
+            c
+        };
+
+        let child = tracker
+            .spawn_command_piped(cmd, "test-shell")
+            .expect("spawn shell");
+        assert!(tracker.active_pid().is_some());
+
+        let mut logs = Vec::new();
+        let done = monitor_child_process(child, &tracker, |ev| logs.push(ev));
+
+        assert_eq!(done.exit_code, Some(0));
+        assert!(done.error.is_none());
+        assert!(tracker.active_pid().is_none());
+        assert!(logs
+            .iter()
+            .any(|l| l.stream == "stdout" && l.line.contains("hello-out")));
+        assert!(logs
+            .iter()
+            .any(|l| l.stream == "stderr" && l.line.contains("hello-err")));
+    }
+
+    #[test]
+    fn streams_nonzero_exit_code_and_uses_working_dir() {
+        let base = std::env::temp_dir().join(format!("al_launch_run_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("create temp dir");
+        let exe_path = base.join("app.exe");
+        let cwd = resolve_launch_working_dir(&exe_path.to_string_lossy()).expect("cwd exists");
+
+        let tracker = ProcessTracker::new();
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "cd && exit /B 42"]);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args(["-c", "pwd; exit 42"]);
+            c
+        };
+        cmd.current_dir(&cwd);
+
+        let child = tracker
+            .spawn_command_piped(cmd, "test-shell-cwd")
+            .expect("spawn shell");
+        let mut logs = Vec::new();
+        let done = monitor_child_process(child, &tracker, |ev| logs.push(ev));
+
+        assert_eq!(done.exit_code, Some(42));
+        assert!(done.error.is_none());
+        assert!(tracker.active_pid().is_none());
+        let expected_name = base
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("temp dir name");
+        assert!(
+            logs.iter()
+                .any(|l| l.stream == "stdout" && l.line.contains(expected_name)),
+            "expected stdout to include working dir `{expected_name}`, got {logs:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn missing_al_run_message_guides_user_to_tests_tab() {
+        let msg = build_missing_al_run_message("al-run");
+        assert!(msg.contains("Tests tab"));
+        assert!(msg.contains("Install Latest AnotherLayer"));
     }
 }

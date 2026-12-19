@@ -3,6 +3,7 @@ import { openModal } from "../components/modal";
 import { iconSvg } from "../icons";
 import { store } from "../state";
 import { esc } from "../utils/html";
+import { formatCoreBadge } from "../utils/version";
 
 export function renderPluginsPage(): string {
   const {
@@ -24,7 +25,7 @@ export function renderPluginsPage(): string {
         <div class="page-header-copy">
           <h1>Plugins</h1>
         </div>
-        <span class="eyebrow">Public Alpha · Build 2</span>
+        <span class="eyebrow">${esc(formatCoreBadge(catalog))}</span>
       </div>
 
       <div class="tinted-bar">

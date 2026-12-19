@@ -6,6 +6,44 @@ export type TestKind = "quick" | "benchmark" | "soak";
 
 export type TestRunPhase = "idle" | "running" | "done" | "cancelled" | "failed";
 
+export type AppRunPhase = "idle" | "running" | "exited" | "failed" | "stopped";
+
+export interface AppRunLogEntry {
+  line: string;
+  stream: "stdout" | "stderr" | "system";
+}
+
+export interface RunLogPayload {
+  line: string;
+  stream: string;
+}
+
+export interface RunDonePayload {
+  exitCode: number | null;
+  durationMs: number;
+  error: string | null;
+}
+
+export interface LaunchResult {
+  pid: number;
+  workingDir: string | null;
+  message: string;
+}
+
+export interface AppRunState {
+  phase: AppRunPhase;
+  profileName: string;
+  executablePath: string;
+  workingDir: string | null;
+  safeMode: boolean;
+  pid: number | null;
+  exitCode: number | null;
+  durationMs: number | null;
+  error: string | null;
+  logs: AppRunLogEntry[];
+  truncatedCount: number;
+}
+
 export interface HardwareStatus {
   gpuName: string;
   vramGbLabel: string;

@@ -1,5 +1,6 @@
 import type {
   AppProfile,
+  AppRunState,
   DetectedTools,
   HardwareStatus,
   InstalledPlugin,
@@ -12,6 +13,9 @@ import type {
   ToolInstallState,
   UpdateCheckResult,
 } from "./types";
+import { DEFAULT_CORE_VERSION } from "./utils/version";
+
+export const MAX_APP_RUN_LOGS = 500;
 
 export interface AppState {
   activeTab: NavTab;
@@ -19,6 +23,7 @@ export interface AppState {
   tools: DetectedTools | null;
   installState: ToolInstallState;
   testRun: TestRunState;
+  appRun: AppRunState;
   profiles: AppProfile[];
   selectedProfileId: string;
   plugins: InstalledPlugin[];
@@ -119,6 +124,19 @@ export const INITIAL_STATE: AppState = {
     logs: [],
     lastReportFile: null,
   },
+  appRun: {
+    phase: "idle",
+    profileName: "",
+    executablePath: "",
+    workingDir: null,
+    safeMode: false,
+    pid: null,
+    exitCode: null,
+    durationMs: null,
+    error: null,
+    logs: [],
+    truncatedCount: 0,
+  },
   profiles: [
     {
       id: "layerbench",
@@ -151,14 +169,14 @@ export const INITIAL_STATE: AppState = {
     updatedAt: "2026-12-18T21:00:00Z",
     latest: {
       core: {
-        version: "Build 2",
-        tag: "build-2",
-        releaseUrl: "https://github.com/Androtim/AnotherLayer/releases/tag/build-2",
-        notes: "Public Alpha Build 2 with LayerBench v0.4.1 support.",
+        version: DEFAULT_CORE_VERSION,
+        tag: "build-3",
+        releaseUrl: "https://github.com/Androtim/AnotherLayer/releases",
+        notes: `Public Alpha ${DEFAULT_CORE_VERSION} with LayerBench v0.4.1 support.`,
       },
       launcher: {
-        version: "0.1.2",
-        tag: "v0.1.2",
+        version: "0.1.3-alpha.1",
+        tag: "v0.1.3-alpha.1",
         releaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases",
         notes: null,
       },
@@ -181,7 +199,7 @@ export const INITIAL_STATE: AppState = {
   settings: {
     theme: "light",
     language: "English",
-    coreBuildLabel: "Public Alpha · Build 2",
+    coreBuildLabel: `Public Alpha · ${DEFAULT_CORE_VERSION}`,
     alRunPath: "al-run",
     layerBenchPath: "",
     reportsDir: "reports/",
@@ -227,6 +245,10 @@ class Store {
       this.state = { ...this.state, toastMessage: "" };
       this.emit();
     }, 3400);
+  }
+
+  setQuiet(patch: Partial<AppState>): void {
+    this.state = { ...this.state, ...patch };
   }
 
   private emit(): void {

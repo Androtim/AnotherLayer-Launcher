@@ -3,7 +3,7 @@ import "./styles/base.css";
 import "./styles/layout.css";
 import "./styles/components.css";
 
-import { api } from "./api";
+import { api, isTauri } from "./api";
 import { bindBannerEvents, renderBanners } from "./components/banners";
 import { bindModalEvents, renderModalShell } from "./components/modal";
 import { renderSidebar, resolveDarkMode } from "./components/sidebar";
@@ -56,7 +56,7 @@ function renderApp(): void {
         ${bannersHtml ? `<div class="page-inner banner-slot">${bannersHtml}</div>` : ""}
         ${pageHtml}
       </main>
-      ${renderStatusBar(state.hardware, state.installState)}
+      ${renderStatusBar(state.hardware, state.installState, state.catalog)}
     </div>
     <div class="toast" role="status" aria-live="polite">${state.toastMessage}</div>
     ${renderModalShell()}
@@ -120,6 +120,7 @@ async function bootstrap(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
   const tabParam = params.get("tab");
   const themeParam = params.get("theme");
+  const simRunParam = !isTauri() ? params.get("sim_run") : null;
 
   const validTabs: NavTab[] = ["tests", "run", "plugins", "reports", "settings"];
   if (tabParam && validTabs.includes(tabParam as NavTab)) {
@@ -130,6 +131,77 @@ async function bootstrap(): Promise<void> {
   if (themeParam === "light" || themeParam === "dark" || themeParam === "system") {
     store.mutate((draft) => {
       draft.settings.theme = themeParam;
+    });
+  }
+  if (simRunParam === "ok" || simRunParam === "fail" || simRunParam === "running") {
+    store.mutate((draft) => {
+      draft.appRun =
+        simRunParam === "fail"
+          ? {
+              phase: "failed",
+              profileName: "LayerBench v0.4.1",
+              executablePath: "C:\\Games\\LayerBench\\LayerBench.exe",
+              workingDir: "C:\\Games\\LayerBench",
+              safeMode: false,
+              pid: null,
+              exitCode: 1,
+              durationMs: 1420,
+              error: "Process exited with code 1. Check the stderr lines below.",
+              logs: [
+                { stream: "system", line: "Launching LayerBench v0.4.1 (Standard)..." },
+                { stream: "stdout", line: "[al-run] Starting C:\\Games\\LayerBench\\LayerBench.exe" },
+                { stream: "stdout", line: "[al-run] Working directory: C:\\Games\\LayerBench" },
+                { stream: "stdout", line: "[vulkan] Initialized Intel Arc B580 (Vulkan 1.4.364)" },
+                { stream: "stderr", line: "[loader] Failed to load sibling library: d3dcompiler_47.dll" },
+                { stream: "stderr", line: "[al-run] Guest process exited unexpectedly (code 1)" },
+              ],
+              truncatedCount: 0,
+            }
+          : simRunParam === "running"
+            ? {
+                phase: "running",
+                profileName: "LayerBench v0.4.1",
+                executablePath: "C:\\Games\\LayerBench\\LayerBench.exe",
+                workingDir: "C:\\Games\\LayerBench",
+                safeMode: false,
+                pid: 48120,
+                exitCode: null,
+                durationMs: null,
+                error: null,
+                logs: [
+                  { stream: "system", line: "Launching LayerBench v0.4.1 (Standard)..." },
+                  { stream: "stdout", line: "[al-run] Starting C:\\Games\\LayerBench\\LayerBench.exe" },
+                  { stream: "stdout", line: "[al-run] Working directory: C:\\Games\\LayerBench" },
+                  { stream: "stdout", line: "[vulkan] Initialized Intel Arc B580 (Vulkan 1.4.364)" },
+                  { stream: "stdout", line: "[audio] WASAPI 48000 Hz stereo stream ready" },
+                  { stream: "stdout", line: "[runtime] Swapchain created: 1920x1080 BGRA8 (mailbox)" },
+                  { stream: "stderr", line: "[compat] Warning: optional telemetry hook skipped" },
+                  { stream: "stdout", line: "[runtime] Frame 180 rendered (60.0 FPS)" },
+                ],
+                truncatedCount: 0,
+              }
+            : {
+                phase: "exited",
+                profileName: "LayerBench v0.4.1",
+                executablePath: "C:\\Games\\LayerBench\\LayerBench.exe",
+                workingDir: "C:\\Games\\LayerBench",
+                safeMode: false,
+                pid: null,
+                exitCode: 0,
+                durationMs: 2840,
+                error: null,
+                logs: [
+                  { stream: "system", line: "Launching LayerBench v0.4.1 (Standard)..." },
+                  { stream: "stdout", line: "[al-run] Starting C:\\Games\\LayerBench\\LayerBench.exe" },
+                  { stream: "stdout", line: "[al-run] Working directory: C:\\Games\\LayerBench" },
+                  { stream: "stdout", line: "[vulkan] Initialized Intel Arc B580 (Vulkan 1.4.364)" },
+                  { stream: "stdout", line: "[audio] WASAPI 48000 Hz stereo stream ready" },
+                  { stream: "stdout", line: "[runtime] Swapchain created: 1920x1080 BGRA8 (mailbox)" },
+                  { stream: "stderr", line: "[compat] Warning: optional telemetry hook skipped" },
+                  { stream: "stdout", line: "[runtime] Closed cleanly (102/102 checks passed)" },
+                ],
+                truncatedCount: 0,
+              };
     });
   }
 

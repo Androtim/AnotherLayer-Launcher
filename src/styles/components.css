@@ -120,6 +120,11 @@
   color: var(--ink-muted);
 }
 
+.badge-danger {
+  background: var(--danger-tint);
+  color: var(--danger-ink);
+}
+
 .catalog-sync-label {
   font-size: 12.5px;
   font-weight: 500;
@@ -306,6 +311,15 @@
   background: var(--danger-tint);
   color: var(--danger-ink);
   border-color: rgba(185, 28, 28, 0.25);
+}
+
+.notice-action {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  background: var(--cobalt-tint);
+  color: var(--ink);
+  border-color: rgba(37, 99, 235, 0.28);
 }
 
 /* Switch & Checkbox */
@@ -604,6 +618,87 @@ progress {
   justify-content: flex-end;
   gap: 12px;
   margin-top: 16px;
+}
+
+.launch-output-card {
+  padding: 16px 18px;
+  display: grid;
+  gap: 12px;
+}
+
+.launch-output-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.launch-output-title-group {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.launch-output-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.launch-output-meta {
+  font-size: 13px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.launch-output-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.launch-output-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-tint);
+  color: var(--danger-ink);
+  font-size: 13.5px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
+.launch-output-trimmed {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  margin: 0;
+}
+
+.launch-log-box {
+  margin-top: 0;
+  max-height: 280px;
+  min-height: 112px;
+  padding: 12px 14px;
+  line-height: 1.5;
+  font-size: 12.5px;
+}
+
+.log-line {
+  display: inline;
+  color: var(--ink);
+}
+
+.log-line-stderr {
+  color: var(--danger-ink);
+}
+
+.log-line-system {
+  color: var(--ink-muted);
 }
 
 /* Plugins */

@@ -16,7 +16,7 @@ mod desktop_app {
     use crate::plugins::{self, InstalledPlugin, RepoValidationResult};
     use crate::profiles::{self, LauncherSettings};
     use crate::reports::{self, ReportEntry};
-    use crate::runner::{self, AppProfile, ProcessTracker};
+    use crate::runner::{self, AppProfile, LaunchResult, ProcessTracker};
     use crate::updater::{self, UpdateCheckResult};
     use serde::Serialize;
     use std::fs;
@@ -28,6 +28,7 @@ mod desktop_app {
 
     struct LauncherState {
         tracker: ProcessTracker,
+        app_tracker: ProcessTracker,
         settings: Mutex<LauncherSettings>,
         config_dir: PathBuf,
         bin_dir: PathBuf,
@@ -349,11 +350,28 @@ mod desktop_app {
 
     #[tauri::command]
     fn launch_app(
+        app: AppHandle,
         state: State<'_, LauncherState>,
         profile: AppProfile,
         safe_mode: bool,
-    ) -> Result<String, String> {
+    ) -> Result<LaunchResult, String> {
+        if state.app_tracker.active_pid().is_some() {
+            return Err(
+                "An app is already running. Click Stop before launching another.".to_owned(),
+            );
+        }
+
         let cfg = current_settings(&state);
+        let lb_opt = if cfg.layer_bench_path.trim().is_empty() {
+            None
+        } else {
+            Some(cfg.layer_bench_path.as_str())
+        };
+        let detected = installer::detect_tools(&state.bin_dir, &cfg.al_run_path, lb_opt);
+        if !detected.al_run_found {
+            return Err(runner::build_missing_al_run_message(&cfg.al_run_path));
+        }
+
         let effective_safe = safe_mode || cfg.always_safe_mode;
         let plugins_enabled = !effective_safe
             && plugins::list_installed_plugins(PathBuf::from(&cfg.plugins_dir).as_path())
@@ -367,24 +385,58 @@ mod desktop_app {
             &cfg.plugins_dir,
         )?;
 
-        let al_run = effective_al_run_path(&cfg, &state.bin_dir);
+        let al_run = detected
+            .al_run_path
+            .unwrap_or_else(|| cfg.al_run_path.clone());
+        let working_dir = runner::resolve_launch_working_dir(&profile.executable_path);
         let mut cmd = Command::new(&al_run);
         cmd.args(&built.args);
         for (k, v) in &built.env {
             cmd.env(k, v);
         }
-        cmd.spawn()
-            .map_err(|e| format!("failed launching `{al_run}`: {e}"))?;
+        if let Some(ref dir) = working_dir {
+            cmd.current_dir(dir);
+        }
 
-        Ok(format!(
-            "Launched `{}` ({}).",
-            profile.name,
-            if effective_safe {
-                "Safe Mode"
-            } else {
-                "Standard"
-            }
-        ))
+        let child = state
+            .app_tracker
+            .spawn_command_piped(cmd, &al_run)
+            .map_err(|err| {
+                let lower = err.to_ascii_lowercase();
+                if lower.contains("not found") || lower.contains("cannot find the file") {
+                    runner::build_missing_al_run_message(&al_run)
+                } else {
+                    err
+                }
+            })?;
+        let pid = child.id();
+
+        let tracker = state.app_tracker.clone();
+        std::thread::spawn(move || {
+            let done = runner::monitor_child_process(child, &tracker, |ev| {
+                let _ = app.emit("run:log", ev);
+            });
+            let _ = app.emit("run:done", done);
+        });
+
+        Ok(LaunchResult {
+            pid,
+            working_dir: working_dir.map(|p| p.display().to_string()),
+            message: format!(
+                "Launched `{}` ({}).",
+                profile.name,
+                if effective_safe {
+                    "Safe Mode"
+                } else {
+                    "Standard"
+                }
+            ),
+        })
+    }
+
+    #[tauri::command]
+    fn stop_app(state: State<'_, LauncherState>) -> Result<(), String> {
+        state.app_tracker.cancel_active()
     }
 
     #[tauri::command]
@@ -569,6 +621,7 @@ mod desktop_app {
                 let initial = profiles::load_settings(&config_dir.join("settings.json"));
                 app.manage(LauncherState {
                     tracker: ProcessTracker::new(),
+                    app_tracker: ProcessTracker::new(),
                     settings: Mutex::new(initial),
                     config_dir,
                     bin_dir,
@@ -588,6 +641,7 @@ mod desktop_app {
                 save_profiles,
                 browse_executable,
                 launch_app,
+                stop_app,
                 list_plugins,
                 validate_plugin_repo_url,
                 install_local_plugin,

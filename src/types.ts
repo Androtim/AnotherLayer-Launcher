@@ -2,6 +2,26 @@ export type NavTab = "tests" | "run" | "plugins" | "reports" | "settings";
 
 export type ThemePreference = "system" | "light" | "dark";
 
+export type ReleaseChannel = "auto" | "stable" | "beta" | "alpha";
+
+export interface ChannelAvailability {
+  stable: boolean;
+  beta: boolean;
+  alpha: boolean;
+}
+
+export interface LauncherUpdateResult {
+  version: string;
+  tag: string;
+  assetName: string;
+  installedPath: string;
+  sha256: string;
+  sha256Verified: boolean;
+  action: string;
+  shouldExit: boolean;
+  message: string;
+}
+
 export type TestKind = "quick" | "benchmark" | "soak";
 
 export type BenchmarkPreset = "standard" | "heavy" | "extreme";
@@ -145,7 +165,7 @@ export interface InstallAndHardwarePayload {
 }
 
 export interface ToolInstallState {
-  activeTool: "anotherlayer" | "layerbench" | null;
+  activeTool: "anotherlayer" | "layerbench" | "launcher" | null;
   percent: number;
   message: string;
   error: string | null;
@@ -215,11 +235,19 @@ export interface BannerItem {
   expiresAt: string | null;
 }
 
+export interface ReleaseAssets {
+  windows: { url: string; sha256: string | null } | null;
+  linuxAppimage: { url: string; sha256: string | null } | null;
+  linuxDeb: { url: string; sha256: string | null } | null;
+  linuxTar: { url: string; sha256: string | null } | null;
+}
+
 export interface ReleaseInfo {
   version: string;
   tag: string;
   releaseUrl: string;
   notes: string | null;
+  assets?: ReleaseAssets | null;
 }
 
 export interface LatestReleases {
@@ -228,10 +256,24 @@ export interface LatestReleases {
   layerbench: ReleaseInfo;
 }
 
+export interface ChannelReleases {
+  core: ReleaseInfo | null;
+  launcher: ReleaseInfo | null;
+  layerbench: ReleaseInfo | null;
+}
+
+export interface CatalogChannels {
+  stable: ChannelReleases | null;
+  beta: ChannelReleases | null;
+  alpha: ChannelReleases | null;
+}
+
 export interface RemoteCatalog {
   schemaVersion: number;
   updatedAt: string;
+  defaultChannel: string | null;
   latest: LatestReleases;
+  channels: CatalogChannels | null;
   banners: BannerItem[];
   officialPlugins: OfficialPluginEntry[];
   source: "live" | "offline_fallback";
@@ -266,6 +308,10 @@ export interface LauncherSettings {
   pluginsDir: string;
   alwaysSafeMode: boolean;
   shareAnonymousStats: boolean;
+  releaseChannel: ReleaseChannel;
+  autoUpdateCore: boolean;
+  installedCoreTag: string;
+  installedLayerbenchTag: string;
 }
 
 export interface UpdateCheckResult {
@@ -277,12 +323,25 @@ export interface UpdateCheckResult {
   launcherUpToDate: boolean;
   launcherCurrentVersion: string;
   launcherLatestVersion: string;
+  launcherLatestTag: string;
   launcherReleaseUrl: string;
   coreUpToDate: boolean;
   coreCurrentLabel: string;
   coreLatestVersion: string;
+  coreLatestTag: string;
   coreReleaseUrl: string;
+  layerbenchUpToDate: boolean;
+  layerbenchCurrentTag: string;
+  layerbenchLatestVersion: string;
+  layerbenchLatestTag: string;
+  layerbenchReleaseUrl: string;
   catalogSource: string;
+  requestedChannel: ReleaseChannel;
+  effectiveChannel: "stable" | "beta" | "alpha";
+  defaultChannel: "stable" | "beta" | "alpha";
+  channelComingSoon: boolean;
+  channelNotice: string | null;
+  channelAvailability: ChannelAvailability;
 }
 
 export interface ModalConfig {

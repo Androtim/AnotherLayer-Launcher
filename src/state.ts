@@ -44,6 +44,8 @@ export interface AppState {
   bundleError: string | null;
   settings: LauncherSettings;
   updateCheck: UpdateCheckResult | null;
+  autoUpdateNote: string | null;
+  launcherUpdateNote: string | null;
   toastMessage: string;
 }
 
@@ -177,6 +179,7 @@ export const INITIAL_STATE: AppState = {
   catalog: {
     schemaVersion: 1,
     updatedAt: "2026-12-18T21:00:00Z",
+    defaultChannel: "alpha",
     latest: {
       core: {
         version: DEFAULT_CORE_VERSION,
@@ -197,6 +200,7 @@ export const INITIAL_STATE: AppState = {
         notes: null,
       },
     },
+    channels: null,
     banners: [],
     officialPlugins: DEFAULT_OFFICIAL_PLUGINS.map((p) => ({ ...p })),
     source: "offline_fallback",
@@ -221,8 +225,14 @@ export const INITIAL_STATE: AppState = {
     pluginsDir: "plugins/",
     alwaysSafeMode: false,
     shareAnonymousStats: false,
+    releaseChannel: "auto",
+    autoUpdateCore: true,
+    installedCoreTag: "",
+    installedLayerbenchTag: "",
   },
   updateCheck: null,
+  autoUpdateNote: null,
+  launcherUpdateNote: null,
   toastMessage: "",
 };
 

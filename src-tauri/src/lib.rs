@@ -12,7 +12,7 @@ pub mod updater;
 mod desktop_app {
     use crate::catalog::{self, RemoteCatalog};
     use crate::hardware::{self, HardwareStatus};
-    use crate::installer::{self, DetectedTools, InstallResult};
+    use crate::installer::{self, DetectedTools, InstallResult, LauncherUpdateResult};
     use crate::plugins::{self, InstalledPlugin, RepoValidationResult};
     use crate::profiles::{self, LauncherSettings};
     use crate::reports::{self, ExportBundleResult, ReportEntry};
@@ -93,37 +93,78 @@ mod desktop_app {
         detect_tools(&current_settings(&state), &state.bin_dir)
     }
 
+    fn channel_badge_label(channel: &str) -> &'static str {
+        match channel {
+            "stable" => "Stable",
+            "beta" => "Beta",
+            _ => "Public Alpha",
+        }
+    }
+
+    fn ensure_idle(state: &LauncherState, action: &str) -> Result<(), String> {
+        if state.tracker.active_pid().is_some() || state.app_tracker.active_pid().is_some() {
+            return Err(format!(
+                "Cannot {action} while a test or app is currently running."
+            ));
+        }
+        Ok(())
+    }
+
     #[tauri::command]
     async fn install_anotherlayer_core(
         app: AppHandle,
         state: State<'_, LauncherState>,
+        require_sha256: Option<bool>,
     ) -> Result<InstallAndHardwarePayload, String> {
+        ensure_idle(&state, "update AnotherLayer Core")?;
         let bin_dir = state.bin_dir.clone();
         let cfg_file = settings_file(&state);
         let mut cfg = current_settings(&state);
+        let requested_channel = cfg.release_channel;
+        let strict_sha256 = require_sha256.unwrap_or(false);
         let app_for_emit = app.clone();
         let bin_dir_for_work = bin_dir.clone();
 
-        let install = tauri::async_runtime::spawn_blocking(move || {
-            let fallback_tag = catalog::fetch_catalog_checked(catalog::DEFAULT_CATALOG_URL)
-                .ok()
-                .map(|c| c.latest.core.tag);
-            installer::install_tool_from_repo(
+        let (install, effective_channel) = tauri::async_runtime::spawn_blocking(move || {
+            let (target_tag, fallback_tag, effective_ch) =
+                match catalog::fetch_catalog_checked(catalog::DEFAULT_CATALOG_URL) {
+                    Ok(cat) => {
+                        let resolved = cat.resolve_channel(requested_channel);
+                        let exact = resolved.core.map(|c| c.tag);
+                        (exact.clone(), exact, resolved.effective_channel)
+                    }
+                    Err(_) => (None, Some("build-2".to_owned()), "alpha".to_owned()),
+                };
+            if strict_sha256 && target_tag.is_none() {
+                return Err(
+                    "No verified Core build is published on the active release channel.".to_owned(),
+                );
+            }
+            let res = installer::install_tool_from_repo_checked(
                 "anotherlayer",
                 "AnotherLayer",
                 installer::ANOTHERLAYER_REPO,
+                target_tag.as_deref(),
                 fallback_tag.as_deref().or(Some("build-2")),
+                strict_sha256,
                 installer::al_run_binary_names(),
                 &bin_dir_for_work,
                 |progress| {
                     let _ = app_for_emit.emit("install-progress", progress);
                 },
-            )
+            )?;
+            Ok::<_, String>((res, effective_ch))
         })
         .await
         .map_err(|e| format!("installer task failed: {e}"))??;
 
         cfg.al_run_path = install.installed_path.clone();
+        cfg.installed_core_tag = install.tag.clone();
+        cfg.core_build_label = format!(
+            "{} · {}",
+            channel_badge_label(&effective_channel),
+            install.version
+        );
         profiles::save_settings(&cfg_file, &cfg)?;
         if let Ok(mut guard) = state.settings.lock() {
             *guard = cfg.clone();
@@ -151,21 +192,25 @@ mod desktop_app {
         app: AppHandle,
         state: State<'_, LauncherState>,
     ) -> Result<InstallAndHardwarePayload, String> {
+        ensure_idle(&state, "update LayerBench")?;
         let bin_dir = state.bin_dir.clone();
         let cfg_file = settings_file(&state);
         let mut cfg = current_settings(&state);
+        let requested_channel = cfg.release_channel;
         let app_for_emit = app.clone();
         let bin_dir_for_work = bin_dir.clone();
 
         let install = tauri::async_runtime::spawn_blocking(move || {
-            let fallback_tag = catalog::fetch_catalog_checked(catalog::DEFAULT_CATALOG_URL)
+            let target_tag = catalog::fetch_catalog_checked(catalog::DEFAULT_CATALOG_URL)
                 .ok()
-                .map(|c| c.latest.layerbench.tag);
-            installer::install_tool_from_repo(
+                .map(|c| c.resolve_channel(requested_channel).layerbench.tag);
+            installer::install_tool_from_repo_checked(
                 "layerbench",
                 "LayerBench",
                 installer::LAYERBENCH_REPO,
-                fallback_tag.as_deref().or(Some("v0.4.1")),
+                target_tag.as_deref(),
+                target_tag.as_deref().or(Some("v0.4.1")),
+                false,
                 installer::layerbench_binary_names(),
                 &bin_dir_for_work,
                 |progress| {
@@ -177,6 +222,7 @@ mod desktop_app {
         .map_err(|e| format!("installer task failed: {e}"))??;
 
         cfg.layer_bench_path = install.installed_path.clone();
+        cfg.installed_layerbench_tag = install.tag.clone();
         profiles::save_settings(&cfg_file, &cfg)?;
         if let Ok(mut guard) = state.settings.lock() {
             *guard = cfg.clone();
@@ -199,6 +245,45 @@ mod desktop_app {
             tools,
             settings: cfg,
         })
+    }
+
+    #[tauri::command]
+    async fn install_launcher_update(
+        app: AppHandle,
+        state: State<'_, LauncherState>,
+    ) -> Result<LauncherUpdateResult, String> {
+        ensure_idle(&state, "update AnotherLayer Launcher")?;
+        let data_dir = state.data_dir.clone();
+        let cfg = current_settings(&state);
+        let requested_channel = cfg.release_channel;
+        let app_for_emit = app.clone();
+
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let remote = catalog::fetch_catalog_checked(catalog::DEFAULT_CATALOG_URL)
+                .map_err(|e| format!("Could not reach update catalog: {e}"))?;
+            let resolved = remote.resolve_channel(requested_channel);
+            let launcher_rel = resolved.launcher.ok_or_else(|| {
+                format!(
+                    "No Launcher release is currently published on the {} channel.",
+                    channel_badge_label(&resolved.effective_channel)
+                )
+            })?;
+            installer::install_launcher_update_for_release(&launcher_rel, &data_dir, |progress| {
+                let _ = app_for_emit.emit("install-progress", progress);
+            })
+        })
+        .await
+        .map_err(|e| format!("launcher update task failed: {e}"))??;
+
+        if result.should_exit {
+            let app_to_exit = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(450));
+                app_to_exit.exit(0);
+            });
+        }
+
+        Ok(result)
     }
 
     #[tauri::command]
@@ -601,22 +686,32 @@ mod desktop_app {
     }
 
     #[tauri::command]
-    async fn check_for_updates() -> UpdateCheckResult {
-        tauri::async_runtime::spawn_blocking(|| {
+    async fn check_for_updates(state: State<'_, LauncherState>) -> UpdateCheckResult {
+        let cfg = current_settings(&state);
+        let channel = cfg.release_channel;
+        let core_tag = cfg.installed_core_tag.clone();
+        let lb_tag = cfg.installed_layerbench_tag.clone();
+        let core_tag_fb = core_tag.clone();
+        let lb_tag_fb = lb_tag.clone();
+        tauri::async_runtime::spawn_blocking(move || {
             let remote = catalog::fetch_catalog();
-            updater::evaluate_catalog_updates(
+            updater::evaluate_catalog_updates_for_channel(
                 &remote,
+                channel,
                 catalog::CURRENT_LAUNCHER_VERSION,
-                updater::CURRENT_BUILD_TAG,
+                &core_tag,
+                &lb_tag,
             )
         })
         .await
         .unwrap_or_else(|_| {
             let fallback = catalog::default_offline_catalog();
-            updater::evaluate_catalog_updates(
+            updater::evaluate_catalog_updates_for_channel(
                 &fallback,
+                channel,
                 catalog::CURRENT_LAUNCHER_VERSION,
-                updater::CURRENT_BUILD_TAG,
+                &core_tag_fb,
+                &lb_tag_fb,
             )
         })
     }
@@ -679,6 +774,7 @@ mod desktop_app {
                 detect_installed_tools,
                 install_anotherlayer_core,
                 install_layerbench,
+                install_launcher_update,
                 locate_al_run,
                 locate_layerbench,
                 start_test,

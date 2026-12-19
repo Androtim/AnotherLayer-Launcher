@@ -1,4 +1,5 @@
 use crate::plugins::{self, OfficialPluginEntry};
+use crate::profiles::ReleaseChannel;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::io::Read;
@@ -29,13 +30,78 @@ fn default_true() -> bool {
 pub struct RemoteCatalog {
     pub schema_version: u32,
     pub updated_at: String,
+    #[serde(default)]
+    pub default_channel: Option<String>,
     pub latest: LatestReleases,
+    #[serde(default)]
+    pub channels: Option<CatalogChannels>,
     #[serde(default)]
     pub banners: Vec<BannerItem>,
     #[serde(default)]
     pub official_plugins: Vec<OfficialPluginEntry>,
     #[serde(default = "default_source")]
     pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct PlatformAssetInfo {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ReleaseAssets {
+    #[serde(default)]
+    pub windows: Option<PlatformAssetInfo>,
+    #[serde(default)]
+    pub linux_appimage: Option<PlatformAssetInfo>,
+    #[serde(default)]
+    pub linux_deb: Option<PlatformAssetInfo>,
+    #[serde(default)]
+    pub linux_tar: Option<PlatformAssetInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ChannelReleases {
+    #[serde(default)]
+    pub core: Option<ReleaseInfo>,
+    #[serde(default)]
+    pub launcher: Option<ReleaseInfo>,
+    #[serde(default)]
+    pub layerbench: Option<ReleaseInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct CatalogChannels {
+    #[serde(default)]
+    pub stable: Option<ChannelReleases>,
+    #[serde(default)]
+    pub beta: Option<ChannelReleases>,
+    #[serde(default)]
+    pub alpha: Option<ChannelReleases>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelAvailability {
+    pub stable: bool,
+    pub beta: bool,
+    pub alpha: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedChannel {
+    pub requested: ReleaseChannel,
+    pub effective_channel: String,
+    pub default_channel: String,
+    pub coming_soon: bool,
+    pub notice: Option<String>,
+    pub core: Option<ReleaseInfo>,
+    pub launcher: Option<ReleaseInfo>,
+    pub layerbench: ReleaseInfo,
+    pub availability: ChannelAvailability,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -75,6 +141,8 @@ pub struct ReleaseInfo {
     pub release_url: String,
     #[serde(default)]
     pub notes: Option<String>,
+    #[serde(default)]
+    pub assets: Option<ReleaseAssets>,
 }
 
 /// Safe fallback catalog returned whenever remote sync is offline or invalid.
@@ -83,26 +151,31 @@ pub fn default_offline_catalog() -> RemoteCatalog {
     RemoteCatalog {
         schema_version: CATALOG_SCHEMA_VERSION,
         updated_at: "2026-12-18T21:00:00Z".to_owned(),
+        default_channel: Some("alpha".to_owned()),
         latest: LatestReleases {
             core: ReleaseInfo {
                 version: "Build 2".to_owned(),
                 tag: "build-2".to_owned(),
                 release_url: format!("{DEFAULT_CORE_RELEASES_URL}/tag/build-2"),
                 notes: Some("Public Alpha Build 2 with LayerBench v0.4.1 support.".to_owned()),
+                assets: None,
             },
             launcher: ReleaseInfo {
                 version: CURRENT_LAUNCHER_VERSION.to_owned(),
                 tag: format!("v{CURRENT_LAUNCHER_VERSION}"),
                 release_url: DEFAULT_LAUNCHER_RELEASES_URL.to_owned(),
                 notes: None,
+                assets: None,
             },
             layerbench: ReleaseInfo {
                 version: "0.4.1".to_owned(),
                 tag: "v0.4.1".to_owned(),
                 release_url: format!("{DEFAULT_LAYERBENCH_RELEASES_URL}/tag/v0.4.1"),
                 notes: None,
+                assets: None,
             },
         },
+        channels: None,
         banners: Vec::new(),
         official_plugins: plugins::official_catalog(),
         source: "offline_fallback".to_owned(),
@@ -311,6 +384,78 @@ pub fn current_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
+fn normalize_channel_name(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "stable" => Some("stable"),
+        "beta" => Some("beta"),
+        "alpha" => Some("alpha"),
+        _ => None,
+    }
+}
+
+/// Normalizes a SHA-256 hex digest (strictly 64 ASCII hex characters, lowercase).
+#[must_use]
+pub fn normalize_sha256_hex(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(trimmed.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Checks whether a URL is a clean HTTPS link on `anotherlayer.dev` or GitHub release paths.
+#[must_use]
+pub fn is_allowed_catalog_asset_url(raw: &str) -> bool {
+    if !is_clean_https_url(raw) {
+        return false;
+    }
+    let rest = raw.trim().strip_prefix("https://").unwrap_or("");
+    let (host, path) = match rest.split_once('/') {
+        Some((h, p)) => (h.to_ascii_lowercase(), format!("/{p}")),
+        None => (rest.to_ascii_lowercase(), String::new()),
+    };
+    let host_no_query = host.split(['?', '#']).next().unwrap_or("");
+    if host_no_query == "anotherlayer.dev" {
+        return true;
+    }
+    if host_no_query == "github.com" {
+        let lower_path = path.to_ascii_lowercase();
+        return lower_path.starts_with("/androtim/anotherlayer/releases/")
+            || lower_path.starts_with("/androtim/anotherlayer-launcher/releases/")
+            || lower_path.starts_with("/androtim/layerbench/releases/");
+    }
+    false
+}
+
+fn sanitize_asset_info(asset: Option<PlatformAssetInfo>) -> Option<PlatformAssetInfo> {
+    let mut info = asset?;
+    let trimmed = info.url.trim().to_owned();
+    if !is_allowed_catalog_asset_url(&trimmed) {
+        return None;
+    }
+    info.url = trimmed;
+    info.sha256 = info.sha256.take().and_then(|s| normalize_sha256_hex(&s));
+    Some(info)
+}
+
+fn sanitize_release_assets(assets: Option<ReleaseAssets>) -> Option<ReleaseAssets> {
+    let mut a = assets?;
+    a.windows = sanitize_asset_info(a.windows.take());
+    a.linux_appimage = sanitize_asset_info(a.linux_appimage.take());
+    a.linux_deb = sanitize_asset_info(a.linux_deb.take());
+    a.linux_tar = sanitize_asset_info(a.linux_tar.take());
+    if a.windows.is_none()
+        && a.linux_appimage.is_none()
+        && a.linux_deb.is_none()
+        && a.linux_tar.is_none()
+    {
+        None
+    } else {
+        Some(a)
+    }
+}
+
 fn sanitize_release_info(info: &mut ReleaseInfo, fallback_url: &str) {
     info.version = info.version.trim().to_owned();
     info.tag = info.tag.trim().to_owned();
@@ -323,6 +468,149 @@ fn sanitize_release_info(info: &mut ReleaseInfo, fallback_url: &str) {
         let trimmed = notes.trim();
         if !trimmed.is_empty() {
             info.notes = Some(trimmed.to_owned());
+        }
+    }
+    info.assets = sanitize_release_assets(info.assets.take());
+}
+
+fn sanitize_channel_releases(ch: &mut ChannelReleases) {
+    if let Some(ref mut core) = ch.core {
+        sanitize_release_info(core, DEFAULT_CORE_RELEASES_URL);
+    }
+    if let Some(ref mut launcher) = ch.launcher {
+        sanitize_release_info(launcher, DEFAULT_LAUNCHER_RELEASES_URL);
+    }
+    if let Some(ref mut lb) = ch.layerbench {
+        sanitize_release_info(lb, DEFAULT_LAYERBENCH_RELEASES_URL);
+    }
+}
+
+impl RemoteCatalog {
+    /// Returns the normalized default channel declared by the catalog (`"alpha"` when omitted).
+    #[must_use]
+    pub fn normalized_default_channel(&self) -> &'static str {
+        self.default_channel
+            .as_deref()
+            .and_then(normalize_channel_name)
+            .unwrap_or("alpha")
+    }
+
+    /// Resolves the active channel and releases for the user's selected preference.
+    ///
+    /// Rules:
+    /// - When `Stable` or `Beta` is published (`Some(...)`), strictly use that channel
+    ///   and never fall back to `alpha` or `beta` for missing `core` or `launcher` entries.
+    /// - When `Stable` or `Beta` is not yet published (`None`), flag `coming_soon` and
+    ///   explain that `Alpha` is currently active during public testing.
+    /// - When `channels` is absent (older `catalog.json`), fall back cleanly to top-level `latest`.
+    #[must_use]
+    pub fn resolve_channel(&self, requested: ReleaseChannel) -> ResolvedChannel {
+        let default_ch = self.normalized_default_channel();
+        let stable_slot = self.channels.as_ref().and_then(|c| c.stable.as_ref());
+        let beta_slot = self.channels.as_ref().and_then(|c| c.beta.as_ref());
+        let alpha_slot = self.channels.as_ref().and_then(|c| c.alpha.as_ref());
+
+        let availability = ChannelAvailability {
+            stable: stable_slot.is_some(),
+            beta: beta_slot.is_some(),
+            alpha: true,
+        };
+
+        let alpha_core = alpha_slot
+            .and_then(|c| c.core.clone())
+            .or_else(|| Some(self.latest.core.clone()));
+        let alpha_launcher = alpha_slot
+            .and_then(|c| c.launcher.clone())
+            .or_else(|| Some(self.latest.launcher.clone()));
+        let alpha_lb = alpha_slot
+            .and_then(|c| c.layerbench.clone())
+            .unwrap_or_else(|| self.latest.layerbench.clone());
+
+        let target = match requested {
+            ReleaseChannel::Auto => default_ch,
+            ReleaseChannel::Stable => "stable",
+            ReleaseChannel::Beta => "beta",
+            ReleaseChannel::Alpha => "alpha",
+        };
+
+        match target {
+            "stable" => {
+                if let Some(ch) = stable_slot {
+                    ResolvedChannel {
+                        requested,
+                        effective_channel: "stable".to_owned(),
+                        default_channel: default_ch.to_owned(),
+                        coming_soon: false,
+                        notice: None,
+                        core: ch.core.clone(),
+                        launcher: ch.launcher.clone(),
+                        layerbench: ch
+                            .layerbench
+                            .clone()
+                            .unwrap_or_else(|| self.latest.layerbench.clone()),
+                        availability,
+                    }
+                } else {
+                    ResolvedChannel {
+                        requested,
+                        effective_channel: "alpha".to_owned(),
+                        default_channel: default_ch.to_owned(),
+                        coming_soon: true,
+                        notice: Some(
+                            "Stable is coming soon. Alpha is currently active during public testing."
+                                .to_owned(),
+                        ),
+                        core: alpha_core,
+                        launcher: alpha_launcher,
+                        layerbench: alpha_lb,
+                        availability,
+                    }
+                }
+            }
+            "beta" => {
+                if let Some(ch) = beta_slot {
+                    ResolvedChannel {
+                        requested,
+                        effective_channel: "beta".to_owned(),
+                        default_channel: default_ch.to_owned(),
+                        coming_soon: false,
+                        notice: None,
+                        core: ch.core.clone(),
+                        launcher: ch.launcher.clone(),
+                        layerbench: ch
+                            .layerbench
+                            .clone()
+                            .unwrap_or_else(|| self.latest.layerbench.clone()),
+                        availability,
+                    }
+                } else {
+                    ResolvedChannel {
+                        requested,
+                        effective_channel: "alpha".to_owned(),
+                        default_channel: default_ch.to_owned(),
+                        coming_soon: true,
+                        notice: Some(
+                            "Beta is coming soon. Alpha is currently active during public testing."
+                                .to_owned(),
+                        ),
+                        core: alpha_core,
+                        launcher: alpha_launcher,
+                        layerbench: alpha_lb,
+                        availability,
+                    }
+                }
+            }
+            _ => ResolvedChannel {
+                requested,
+                effective_channel: "alpha".to_owned(),
+                default_channel: default_ch.to_owned(),
+                coming_soon: false,
+                notice: None,
+                core: alpha_core,
+                launcher: alpha_launcher,
+                layerbench: alpha_lb,
+                availability,
+            },
         }
     }
 }
@@ -342,12 +630,27 @@ pub fn validate_and_filter_catalog(
     current_version: &str,
     now_unix_secs: i64,
 ) -> RemoteCatalog {
+    catalog.default_channel = catalog
+        .default_channel
+        .take()
+        .and_then(|c| normalize_channel_name(&c).map(str::to_owned));
     sanitize_release_info(&mut catalog.latest.core, DEFAULT_CORE_RELEASES_URL);
     sanitize_release_info(&mut catalog.latest.launcher, DEFAULT_LAUNCHER_RELEASES_URL);
     sanitize_release_info(
         &mut catalog.latest.layerbench,
         DEFAULT_LAYERBENCH_RELEASES_URL,
     );
+    if let Some(ref mut channels) = catalog.channels {
+        if let Some(ref mut ch) = channels.stable {
+            sanitize_channel_releases(ch);
+        }
+        if let Some(ref mut ch) = channels.beta {
+            sanitize_channel_releases(ch);
+        }
+        if let Some(ref mut ch) = channels.alpha {
+            sanitize_channel_releases(ch);
+        }
+    }
 
     let mut filtered_banners = Vec::new();
     for mut banner in catalog.banners {
@@ -743,6 +1046,128 @@ mod tests {
         let off = parse_rfc3339_unix_secs("2026-12-18T23:00:00.500+01:00").unwrap();
         assert_eq!(z, off);
         assert!(parse_rfc3339_unix_secs("2026-02-29T00:00:00Z").is_none());
+    }
+
+    #[test]
+    fn resolves_channels_backward_compatibly_and_strictly() {
+        let now = parse_rfc3339_unix_secs("2026-12-18T22:00:00Z").unwrap();
+
+        // 1. Legacy catalog (no default_channel, no channels) falls back to top-level alpha fields.
+        let legacy = parse_and_filter_catalog(SAMPLE_CATALOG_JSON, "0.1.5", now).expect("parses");
+        assert_eq!(legacy.normalized_default_channel(), "alpha");
+
+        let auto_legacy = legacy.resolve_channel(ReleaseChannel::Auto);
+        assert_eq!(auto_legacy.effective_channel, "alpha");
+        assert!(!auto_legacy.coming_soon);
+        assert!(auto_legacy.notice.is_none());
+        assert_eq!(auto_legacy.core.as_ref().unwrap().tag, "build-2");
+        assert_eq!(
+            auto_legacy.launcher.as_ref().unwrap().version,
+            "0.1.1-alpha.1"
+        );
+        assert!(!auto_legacy.availability.stable);
+        assert!(!auto_legacy.availability.beta);
+        assert!(auto_legacy.availability.alpha);
+
+        // 2. Picking Stable or Beta when unpublished marks Coming soon and uses Alpha.
+        let stable_missing = legacy.resolve_channel(ReleaseChannel::Stable);
+        assert!(stable_missing.coming_soon);
+        assert_eq!(stable_missing.effective_channel, "alpha");
+        assert!(stable_missing
+            .notice
+            .as_deref()
+            .unwrap_or("")
+            .contains("Alpha is currently active"));
+
+        let beta_missing = legacy.resolve_channel(ReleaseChannel::Beta);
+        assert!(beta_missing.coming_soon);
+        assert_eq!(beta_missing.effective_channel, "alpha");
+
+        // 3. When Stable is published with only core (launcher omitted), NEVER leak alpha launcher!
+        let with_channels = r#"{
+          "schema_version": 1,
+          "updated_at": "2026-12-20T00:00:00Z",
+          "default_channel": "stable",
+          "latest": {
+            "core": { "version": "Build 9", "tag": "build-9", "release_url": "https://github.com/Androtim/AnotherLayer/releases/tag/build-9" },
+            "launcher": { "version": "0.2.0-alpha.1", "tag": "v0.2.0-alpha.1", "release_url": "https://github.com/Androtim/AnotherLayer-Launcher/releases/tag/v0.2.0-alpha.1" },
+            "layerbench": { "version": "0.4.1", "tag": "v0.4.1", "release_url": "https://github.com/Androtim/LayerBench/releases/tag/v0.4.1" }
+          },
+          "channels": {
+            "stable": {
+              "core": {
+                "version": "1.0.0",
+                "tag": "v1.0.0",
+                "release_url": "https://github.com/Androtim/AnotherLayer/releases/tag/v1.0.0",
+                "assets": {
+                  "windows": {
+                    "url": "https://anotherlayer.dev/downloads/core-1.0.0-win.zip",
+                    "sha256": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                  }
+                }
+              }
+            },
+            "beta": {
+              "core": {
+                "version": "1.1.0-beta.1",
+                "tag": "v1.1.0-beta.1",
+                "release_url": "https://github.com/Androtim/AnotherLayer/releases/tag/v1.1.0-beta.1"
+              },
+              "launcher": {
+                "version": "0.2.0-beta.1",
+                "tag": "v0.2.0-beta.1",
+                "release_url": "https://github.com/Androtim/AnotherLayer-Launcher/releases/tag/v0.2.0-beta.1",
+                "assets": {
+                  "windows": {
+                    "url": "http://evil.example.com/bad.exe",
+                    "sha256": "not-a-hash"
+                  }
+                }
+              }
+            }
+          }
+        }"#;
+
+        let cat = parse_and_filter_catalog(with_channels, "0.1.5", now).expect("parses");
+        assert_eq!(cat.normalized_default_channel(), "stable");
+
+        // Auto moves automatically to Stable when default_channel == "stable".
+        let auto_stable = cat.resolve_channel(ReleaseChannel::Auto);
+        assert_eq!(auto_stable.effective_channel, "stable");
+        assert!(!auto_stable.coming_soon);
+        assert!(auto_stable.availability.stable);
+        assert!(auto_stable.availability.beta);
+        assert_eq!(auto_stable.core.as_ref().unwrap().tag, "v1.0.0");
+        assert!(
+            auto_stable.launcher.is_none(),
+            "Stable must never leak alpha launcher when channels.stable.launcher is absent"
+        );
+        let win_asset = auto_stable
+            .core
+            .as_ref()
+            .unwrap()
+            .assets
+            .as_ref()
+            .unwrap()
+            .windows
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            win_asset.sha256.as_deref(),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+
+        // Beta drops untrusted HTTP asset URL cleanly.
+        let beta = cat.resolve_channel(ReleaseChannel::Beta);
+        assert_eq!(beta.effective_channel, "beta");
+        assert_eq!(beta.core.as_ref().unwrap().tag, "v1.1.0-beta.1");
+        assert!(beta.launcher.as_ref().unwrap().assets.is_none());
+
+        // Explicit Alpha still gets alpha releases.
+        let alpha = cat.resolve_channel(ReleaseChannel::Alpha);
+        assert_eq!(alpha.effective_channel, "alpha");
+        assert_eq!(alpha.core.as_ref().unwrap().tag, "build-9");
+        assert_eq!(alpha.launcher.as_ref().unwrap().version, "0.2.0-alpha.1");
     }
 
     #[test]

@@ -135,6 +135,23 @@
   color: var(--ink-muted);
 }
 
+.update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.update-note-row {
+  background: var(--emerald-tint);
+  color: var(--emerald-ink);
+}
+
+.update-note-row b {
+  color: var(--emerald-ink);
+}
+
 .update-links {
   display: flex;
   flex-wrap: wrap;

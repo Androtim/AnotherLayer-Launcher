@@ -13,6 +13,7 @@ use zip::ZipArchive;
 
 pub const ANOTHERLAYER_REPO: &str = "Androtim/AnotherLayer";
 pub const LAYERBENCH_REPO: &str = "Androtim/LayerBench";
+pub const LAUNCHER_REPO: &str = "Androtim/AnotherLayer-Launcher";
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_EXTRACTED_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_CHECKSUM_BYTES: u64 = 256 * 1024;
@@ -50,6 +51,20 @@ pub struct InstallResult {
     pub sha256_verified: bool,
     pub sha256: Option<String>,
     pub asset_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherUpdateResult {
+    pub version: String,
+    pub tag: String,
+    pub asset_name: String,
+    pub installed_path: String,
+    pub sha256: String,
+    pub sha256_verified: bool,
+    pub action: String,
+    pub should_exit: bool,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,6 +272,479 @@ pub fn detect_tools(
         layer_bench_path,
         layer_bench_managed,
         bin_dir: bin_dir.display().to_string(),
+    }
+}
+
+/// Validates that a launcher self-update URL is strictly HTTPS on
+/// `github.com/Androtim/AnotherLayer-Launcher/releases/` or `anotherlayer.dev/`.
+#[must_use]
+pub fn is_allowed_launcher_update_url(raw: &str) -> bool {
+    if !catalog::is_clean_https_url(raw) {
+        return false;
+    }
+    let rest = raw.trim().strip_prefix("https://").unwrap_or("");
+    let (host, path) = match rest.split_once('/') {
+        Some((h, p)) => (h.to_ascii_lowercase(), format!("/{p}")),
+        None => (rest.to_ascii_lowercase(), String::new()),
+    };
+    let clean_host = host.split(['?', '#']).next().unwrap_or("");
+    if clean_host == "anotherlayer.dev" {
+        return !path.is_empty() && path != "/";
+    }
+    if clean_host == "github.com" {
+        return path
+            .to_ascii_lowercase()
+            .starts_with("/androtim/anotherlayer-launcher/releases/");
+    }
+    false
+}
+
+fn is_allowed_redirect_host(raw: &str) -> bool {
+    if !catalog::is_clean_https_url(raw) {
+        return false;
+    }
+    let rest = raw.trim().strip_prefix("https://").unwrap_or("");
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "github.com" | "objects.githubusercontent.com" | "anotherlayer.dev"
+    )
+}
+
+/// Picks the best Launcher installer/package asset for the current platform.
+#[must_use]
+pub fn select_launcher_platform_asset(
+    assets: &[ReleaseAsset],
+    is_windows: bool,
+    running_appimage: bool,
+) -> Option<&ReleaseAsset> {
+    if is_windows {
+        assets
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().ends_with("x64-setup.exe"))
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    let lower = a.name.to_ascii_lowercase();
+                    lower.ends_with(".exe")
+                        && (lower.contains("setup")
+                            || lower.contains("windows")
+                            || lower.contains("x64"))
+                })
+            })
+    } else if running_appimage {
+        assets
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().ends_with(".appimage"))
+    } else {
+        assets
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().ends_with(".deb"))
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with(".appimage"))
+            })
+    }
+}
+
+fn asset_name_from_url(url: &str, fallback: &str) -> String {
+    let path_only = url.split(['?', '#']).next().unwrap_or(url);
+    let seg = path_only.rsplit('/').next().unwrap_or("");
+    let clean = Path::new(seg)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty() && !s.contains(".."))
+        .unwrap_or(fallback);
+    clean.to_owned()
+}
+
+/// Extracts a catalog-declared Launcher asset and mandatory SHA-256 for the target platform.
+#[must_use]
+pub fn resolve_launcher_asset_from_catalog(
+    release: &catalog::ReleaseInfo,
+    is_windows: bool,
+    running_appimage: bool,
+) -> Option<(ReleaseAsset, String)> {
+    let assets = release.assets.as_ref()?;
+    let picked = if is_windows {
+        assets.windows.as_ref()?
+    } else if running_appimage {
+        assets.linux_appimage.as_ref()?
+    } else {
+        assets
+            .linux_deb
+            .as_ref()
+            .or(assets.linux_appimage.as_ref())?
+    };
+    if !is_allowed_launcher_update_url(&picked.url) {
+        return None;
+    }
+    let sha = catalog::normalize_sha256_hex(picked.sha256.as_deref()?)?;
+    let fallback_name = if is_windows {
+        "AnotherLayer-Launcher-x64-setup.exe"
+    } else if running_appimage {
+        "AnotherLayer-Launcher.AppImage"
+    } else {
+        "AnotherLayer-Launcher.deb"
+    };
+    Some((
+        ReleaseAsset {
+            name: asset_name_from_url(&picked.url, fallback_name),
+            download_url: picked.url.clone(),
+            size: 0,
+        },
+        sha,
+    ))
+}
+
+/// Computes and strictly verifies the SHA-256 digest of a file on disk.
+/// Deletes the file if the digest does not match `expected_hex`.
+pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<String, String> {
+    let clean_expected = catalog::normalize_sha256_hex(expected_hex).ok_or_else(|| {
+        "SHA-256 verification failed: expected checksum is missing or invalid".to_owned()
+    })?;
+    let mut file =
+        File::open(path).map_err(|e| format!("failed opening file for SHA-256 check: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 32 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("failed reading file for SHA-256 check: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    drop(file);
+
+    let actual = sha256_hex_from_bytes(&hasher.finalize());
+    if actual != clean_expected {
+        let _ = fs::remove_file(path);
+        return Err(format!(
+            "SHA-256 verification failed (expected {clean_expected}, got {actual})"
+        ));
+    }
+    Ok(actual)
+}
+
+/// Downloads a Launcher update asset with strict URL allowlist and mandatory SHA-256 verification.
+pub fn download_launcher_asset_verified(
+    url: &str,
+    dest_file: &Path,
+    expected_sha256: &str,
+    size_hint: u64,
+    mut on_percent: impl FnMut(u32),
+) -> Result<String, String> {
+    if !is_allowed_launcher_update_url(url) {
+        return Err(
+            "Launcher update URL must use HTTPS on github.com/Androtim/AnotherLayer-Launcher/releases/ or anotherlayer.dev/"
+                .to_owned(),
+        );
+    }
+    let clean_expected = catalog::normalize_sha256_hex(expected_sha256).ok_or_else(|| {
+        "Refusing to download Launcher update without a valid SHA-256 checksum".to_owned()
+    })?;
+    let agent = crate::http::build_agent(DOWNLOAD_TIMEOUT_SECS)?;
+    let resp = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("Launcher update download failed: {e}"))?;
+    if !is_allowed_redirect_host(resp.get_url()) {
+        return Err("Launcher update redirected to a disallowed host".to_owned());
+    }
+    if resp.status() != 200 {
+        return Err(format!("Launcher update returned HTTP {}", resp.status()));
+    }
+
+    let content_len = resp
+        .header("content-length")
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(size_hint);
+
+    let mut out =
+        File::create(dest_file).map_err(|e| format!("failed creating update file: {e}"))?;
+    let mut reader = resp.into_reader().take(MAX_ARCHIVE_BYTES + 1);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 32 * 1024];
+    let mut written: u64 = 0;
+    let mut last_pct: u32 = 0;
+
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Launcher download interrupted: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        written += n as u64;
+        if written > MAX_ARCHIVE_BYTES {
+            let _ = fs::remove_file(dest_file);
+            return Err("downloaded update exceeded maximum safety limit".to_owned());
+        }
+        hasher.update(&buf[..n]);
+        out.write_all(&buf[..n])
+            .map_err(|e| format!("failed writing update to disk: {e}"))?;
+        if let Some(raw_pct) = written.saturating_mul(100).checked_div(content_len) {
+            let pct = raw_pct.min(100) as u32;
+            if pct >= last_pct + 3 || pct == 100 {
+                last_pct = pct;
+                on_percent(pct);
+            }
+        }
+    }
+    out.flush()
+        .map_err(|e| format!("failed flushing update to disk: {e}"))?;
+    drop(out);
+
+    let actual = sha256_hex_from_bytes(&hasher.finalize());
+    if actual != clean_expected {
+        let _ = fs::remove_file(dest_file);
+        return Err(format!(
+            "SHA-256 verification failed (expected {clean_expected}, got {actual})"
+        ));
+    }
+    Ok(actual)
+}
+
+/// Fetches a single GitHub release by exact tag.
+pub fn fetch_github_release_by_tag(owner_repo: &str, tag: &str) -> Result<ReleaseMetadata, String> {
+    let clean_tag = tag.trim();
+    if clean_tag.is_empty() {
+        return Err("release tag cannot be empty".to_owned());
+    }
+    let agent = crate::http::build_agent(METADATA_TIMEOUT_SECS)?;
+    let tag_url = format!("https://api.github.com/repos/{owner_repo}/releases/tags/{clean_tag}");
+    let resp = agent
+        .get(&tag_url)
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| format!("could not fetch release {owner_repo}@{clean_tag}: {e}"))?;
+    if resp.status() != 200 {
+        return Err(format!(
+            "GitHub release API returned HTTP {} for {owner_repo}@{clean_tag}",
+            resp.status()
+        ));
+    }
+    let rel: GhRelease = resp
+        .into_json()
+        .map_err(|e| format!("invalid GitHub release JSON: {e}"))?;
+    Ok(convert_gh_release(rel))
+}
+
+#[cfg(any(unix, test))]
+fn replace_appimage_atomic(verified_file: &Path, target_appimage: &Path) -> Result<(), String> {
+    let parent = target_appimage
+        .parent()
+        .ok_or_else(|| "AppImage path has no parent directory".to_owned())?;
+    let staged = parent.join(format!(".AnotherLayer-Launcher-{}.tmp", timestamp_nanos()));
+    fs::copy(verified_file, &staged)
+        .map_err(|e| format!("failed staging updated AppImage: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&staged)
+            .map_err(|e| format!("failed reading staged AppImage permissions: {e}"))?
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&staged, perms)
+            .map_err(|e| format!("failed marking updated AppImage executable: {e}"))?;
+    }
+    if let Err(e) = fs::rename(&staged, target_appimage) {
+        let _ = fs::remove_file(&staged);
+        return Err(format!("failed replacing AppImage atomically: {e}"));
+    }
+    Ok(())
+}
+
+/// Downloads, strictly SHA-256 verifies, and applies a Launcher update for the active channel.
+pub fn install_launcher_update_for_release(
+    release_info: &catalog::ReleaseInfo,
+    data_dir: &Path,
+    mut on_progress: impl FnMut(InstallProgress),
+) -> Result<LauncherUpdateResult, String> {
+    let is_windows = cfg!(windows);
+    let appimage_env = if is_windows {
+        None
+    } else {
+        std::env::var_os("APPIMAGE")
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+    };
+    let running_appimage = appimage_env.is_some();
+
+    on_progress(InstallProgress {
+        tool: "launcher".to_owned(),
+        stage: "metadata".to_owned(),
+        percent: 8,
+        message: format!("Preparing Launcher {} update...", release_info.version),
+    });
+
+    let (asset, expected_sha256) = if let Some(pair) =
+        resolve_launcher_asset_from_catalog(release_info, is_windows, running_appimage)
+    {
+        pair
+    } else {
+        let gh = fetch_github_release_by_tag(LAUNCHER_REPO, &release_info.tag)?;
+        let selected = select_launcher_platform_asset(&gh.assets, is_windows, running_appimage)
+            .ok_or_else(|| {
+                format!(
+                    "no compatible Launcher download found in {LAUNCHER_REPO}@{}",
+                    gh.tag
+                )
+            })?
+            .clone();
+        if !is_allowed_launcher_update_url(&selected.download_url) {
+            return Err(
+                "Launcher release asset URL is not on the allowed HTTPS update host list"
+                    .to_owned(),
+            );
+        }
+        on_progress(InstallProgress {
+            tool: "launcher".to_owned(),
+            stage: "checksum".to_owned(),
+            percent: 16,
+            message: format!("Fetching SHA-256 checksums for {}...", gh.tag),
+        });
+        let sums_asset = find_sha256sums_asset(&gh.assets).ok_or_else(|| {
+            format!(
+                "SHA256SUMS.txt missing from {LAUNCHER_REPO}@{}; refusing to run an unverified update",
+                gh.tag
+            )
+        })?;
+        let raw_sums = fetch_sha256sums_text(&sums_asset.download_url)?;
+        let expected = parse_sha256sums(&raw_sums, &selected.name).ok_or_else(|| {
+            format!(
+                "SHA-256 checksum not found for {}; refusing to run an unverified update",
+                selected.name
+            )
+        })?;
+        (selected, expected)
+    };
+
+    let updates_dir = data_dir.join("updates");
+    fs::create_dir_all(&updates_dir).map_err(|e| format!("failed creating updates folder: {e}"))?;
+    let safe_name = asset_name_from_url(&asset.name, "launcher-update");
+    let dest_file = updates_dir.join(&safe_name);
+    let _ = fs::remove_file(&dest_file);
+
+    on_progress(InstallProgress {
+        tool: "launcher".to_owned(),
+        stage: "download".to_owned(),
+        percent: 22,
+        message: format!("Downloading {safe_name}..."),
+    });
+
+    let verified_sha256 = download_launcher_asset_verified(
+        &asset.download_url,
+        &dest_file,
+        &expected_sha256,
+        asset.size,
+        |pct| {
+            let scaled = 22 + (pct * 68) / 100;
+            on_progress(InstallProgress {
+                tool: "launcher".to_owned(),
+                stage: "download".to_owned(),
+                percent: scaled,
+                message: format!("Downloading {safe_name} ({pct}%)..."),
+            });
+        },
+    )?;
+
+    on_progress(InstallProgress {
+        tool: "launcher".to_owned(),
+        stage: "verify".to_owned(),
+        percent: 94,
+        message: "SHA-256 verified. Preparing update...".to_owned(),
+    });
+
+    #[cfg(windows)]
+    {
+        std::process::Command::new(&dest_file)
+            .spawn()
+            .map_err(|e| format!("failed launching verified installer: {e}"))?;
+        on_progress(InstallProgress {
+            tool: "launcher".to_owned(),
+            stage: "done".to_owned(),
+            percent: 100,
+            message: format!("Verified installer started for v{}.", release_info.version),
+        });
+        Ok(LauncherUpdateResult {
+            version: release_info.version.clone(),
+            tag: release_info.tag.clone(),
+            asset_name: safe_name,
+            installed_path: dest_file.display().to_string(),
+            sha256: verified_sha256,
+            sha256_verified: true,
+            action: "installer_launched".to_owned(),
+            should_exit: true,
+            message: format!(
+                "Started verified installer for Launcher v{} (SHA-256 verified). Closing Launcher so the update can complete.",
+                release_info.version
+            ),
+        })
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Some(target_appimage) = appimage_env {
+            replace_appimage_atomic(&dest_file, &target_appimage)?;
+            let _ = fs::remove_file(&dest_file);
+            std::process::Command::new(&target_appimage)
+                .spawn()
+                .map_err(|e| format!("failed relaunching updated AppImage: {e}"))?;
+            on_progress(InstallProgress {
+                tool: "launcher".to_owned(),
+                stage: "done".to_owned(),
+                percent: 100,
+                message: format!(
+                    "Updated AppImage to v{} (SHA-256 verified).",
+                    release_info.version
+                ),
+            });
+            return Ok(LauncherUpdateResult {
+                version: release_info.version.clone(),
+                tag: release_info.tag.clone(),
+                asset_name: safe_name,
+                installed_path: target_appimage.display().to_string(),
+                sha256: verified_sha256,
+                sha256_verified: true,
+                action: "appimage_replaced".to_owned(),
+                should_exit: true,
+                message: format!(
+                    "Updated AnotherLayer Launcher to v{} (SHA-256 verified). Restarting now.",
+                    release_info.version
+                ),
+            });
+        }
+
+        let _ = std::process::Command::new("xdg-open")
+            .arg(&updates_dir)
+            .spawn();
+        on_progress(InstallProgress {
+            tool: "launcher".to_owned(),
+            stage: "done".to_owned(),
+            percent: 100,
+            message: format!("Downloaded verified update {safe_name} (SHA-256 verified)."),
+        });
+        Ok(LauncherUpdateResult {
+            version: release_info.version.clone(),
+            tag: release_info.tag.clone(),
+            asset_name: safe_name.clone(),
+            installed_path: dest_file.display().to_string(),
+            sha256: verified_sha256,
+            sha256_verified: true,
+            action: "downloaded_opened".to_owned(),
+            should_exit: false,
+            message: format!(
+                "Downloaded verified package {safe_name} (SHA-256 verified) and opened the updates folder."
+            ),
+        })
     }
 }
 
@@ -818,6 +1306,33 @@ pub fn install_tool_from_repo(
     fallback_tag: Option<&str>,
     expected_binaries: &[&str],
     bin_dir: &Path,
+    on_progress: impl FnMut(InstallProgress),
+) -> Result<InstallResult, String> {
+    install_tool_from_repo_checked(
+        tool_id,
+        display_name,
+        owner_repo,
+        None,
+        fallback_tag,
+        false,
+        expected_binaries,
+        bin_dir,
+        on_progress,
+    )
+}
+
+/// Downloads, SHA-256 verifies, extracts, and atomically installs a tool under `bin_dir`,
+/// optionally targeting an exact channel tag and requiring a published SHA-256 checksum.
+#[allow(clippy::too_many_arguments)]
+pub fn install_tool_from_repo_checked(
+    tool_id: &str,
+    display_name: &str,
+    owner_repo: &str,
+    target_tag: Option<&str>,
+    fallback_tag: Option<&str>,
+    require_sha256: bool,
+    expected_binaries: &[&str],
+    bin_dir: &Path,
     mut on_progress: impl FnMut(InstallProgress),
 ) -> Result<InstallResult, String> {
     fs::create_dir_all(bin_dir)
@@ -830,7 +1345,11 @@ pub fn install_tool_from_repo(
         message: format!("Checking latest {display_name} release on GitHub..."),
     });
 
-    let release = fetch_github_release(owner_repo, fallback_tag)?;
+    let release = if let Some(exact) = target_tag.map(str::trim).filter(|t| !t.is_empty()) {
+        fetch_github_release_by_tag(owner_repo, exact)?
+    } else {
+        fetch_github_release(owner_repo, fallback_tag)?
+    };
     let asset = select_tool_asset(owner_repo, &release.assets).ok_or_else(|| {
         format!(
             "no compatible download found in {owner_repo}@{}",
@@ -855,6 +1374,13 @@ pub fn install_tool_from_repo(
     } else {
         None
     };
+
+    if require_sha256 && expected_sha256.is_none() {
+        return Err(format!(
+            "SHA-256 checksum not found for {}; refusing automatic update",
+            asset.name
+        ));
+    }
 
     let ts = timestamp_nanos();
     let tmp_archive = bin_dir.join(format!(".tmp-{tool_id}-{ts}-{}", asset.name));
@@ -1296,6 +1822,147 @@ c9285bded180a4d1222ed85b6662ae98a4a02ccbc8a22403f1d5b7ec2821fe00  AnotherLayer-b
 
         let drafts_only = r#"[{ "tag_name": "d1", "draft": true, "assets": [] }]"#;
         assert!(parse_github_releases_json(drafts_only).is_err());
+    }
+
+    #[test]
+    fn launcher_update_url_allowlist_and_platform_selection() {
+        assert!(is_allowed_launcher_update_url(
+            "https://github.com/Androtim/AnotherLayer-Launcher/releases/download/v0.1.6/AnotherLayer-Launcher_0.1.6_x64-setup.exe"
+        ));
+        assert!(is_allowed_launcher_update_url(
+            "https://anotherlayer.dev/launcher/AnotherLayer-Launcher_0.1.6_x64-setup.exe"
+        ));
+        assert!(!is_allowed_launcher_update_url(
+            "http://github.com/Androtim/AnotherLayer-Launcher/releases/download/v0.1.6/a.exe"
+        ));
+        assert!(!is_allowed_launcher_update_url(
+            "https://github.com/evil/AnotherLayer-Launcher/releases/download/v0.1.6/a.exe"
+        ));
+        assert!(!is_allowed_launcher_update_url(
+            "https://github.com/Androtim/AnotherLayer/releases/download/build-2/a.zip"
+        ));
+        assert!(!is_allowed_launcher_update_url(
+            "https://evil-anotherlayer.dev/launcher/a.exe"
+        ));
+        assert!(!is_allowed_launcher_update_url(
+            "https://anotherlayer.dev.evil.com/launcher/a.exe"
+        ));
+        assert!(!is_allowed_launcher_update_url("https://anotherlayer.dev/"));
+        assert!(!is_allowed_launcher_update_url("https://example.com/a.exe"));
+
+        let assets = vec![
+            ReleaseAsset {
+                name: "AnotherLayer-Launcher_0.1.6_x64_en-US.msi".into(),
+                download_url: "https://github.com/Androtim/AnotherLayer-Launcher/releases/download/v0.1.6/AnotherLayer-Launcher_0.1.6_x64_en-US.msi".into(),
+                size: 10,
+            },
+            ReleaseAsset {
+                name: "AnotherLayer-Launcher_0.1.6_x64-setup.exe".into(),
+                download_url: "https://github.com/Androtim/AnotherLayer-Launcher/releases/download/v0.1.6/AnotherLayer-Launcher_0.1.6_x64-setup.exe".into(),
+                size: 20,
+            },
+            ReleaseAsset {
+                name: "AnotherLayer-Launcher_0.1.6_amd64.AppImage".into(),
+                download_url: "https://github.com/Androtim/AnotherLayer-Launcher/releases/download/v0.1.6/AnotherLayer-Launcher_0.1.6_amd64.AppImage".into(),
+                size: 30,
+            },
+            ReleaseAsset {
+                name: "AnotherLayer-Launcher_0.1.6_amd64.deb".into(),
+                download_url: "https://github.com/Androtim/AnotherLayer-Launcher/releases/download/v0.1.6/AnotherLayer-Launcher_0.1.6_amd64.deb".into(),
+                size: 40,
+            },
+        ];
+
+        assert_eq!(
+            select_launcher_platform_asset(&assets, true, false).map(|a| a.name.as_str()),
+            Some("AnotherLayer-Launcher_0.1.6_x64-setup.exe")
+        );
+        assert_eq!(
+            select_launcher_platform_asset(&assets, false, true).map(|a| a.name.as_str()),
+            Some("AnotherLayer-Launcher_0.1.6_amd64.AppImage")
+        );
+        assert_eq!(
+            select_launcher_platform_asset(&assets, false, false).map(|a| a.name.as_str()),
+            Some("AnotherLayer-Launcher_0.1.6_amd64.deb")
+        );
+    }
+
+    #[test]
+    fn launcher_sha256_verification_accepts_match_and_deletes_tampered_file() {
+        let root = temp_dir("launcher_sha");
+        let payload = b"AnotherLayer-Launcher verified bytes";
+        let expected = {
+            let mut h = Sha256::new();
+            h.update(payload);
+            sha256_hex_from_bytes(&h.finalize())
+        };
+
+        let good = root.join("setup.exe");
+        fs::write(&good, payload).unwrap();
+        assert_eq!(
+            verify_file_sha256(&good, &expected.to_ascii_uppercase()).unwrap(),
+            expected
+        );
+        assert!(good.is_file());
+
+        // Invalid or empty checksum must fail.
+        assert!(verify_file_sha256(&good, "").is_err());
+        assert!(verify_file_sha256(&good, "not-a-valid-hash").is_err());
+
+        // Mismatched hash must fail AND remove the tampered file.
+        let bad = root.join("tampered.exe");
+        fs::write(&bad, b"tampered bytes").unwrap();
+        assert!(verify_file_sha256(&bad, &expected).is_err());
+        assert!(!bad.exists(), "tampered file must be deleted immediately");
+
+        // Atomic AppImage replacement swaps file contents cleanly.
+        let target = root.join("AnotherLayer-Launcher.AppImage");
+        fs::write(&target, b"old-appimage").unwrap();
+        replace_appimage_atomic(&good, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), payload);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_launcher_asset_from_catalog_only_with_valid_url_and_sha256() {
+        let good_sha = "1".repeat(64);
+        let rel = catalog::ReleaseInfo {
+            version: "0.1.6".to_owned(),
+            tag: "v0.1.6".to_owned(),
+            release_url: "https://github.com/Androtim/AnotherLayer-Launcher/releases/tag/v0.1.6"
+                .to_owned(),
+            notes: None,
+            assets: Some(catalog::ReleaseAssets {
+                windows: Some(catalog::PlatformAssetInfo {
+                    url: "https://anotherlayer.dev/launcher/AnotherLayer-Launcher_0.1.6_x64-setup.exe".to_owned(),
+                    sha256: Some(good_sha.clone()),
+                }),
+                linux_appimage: Some(catalog::PlatformAssetInfo {
+                    url: "https://evil.example.com/bad.AppImage".to_owned(),
+                    sha256: Some(good_sha.clone()),
+                }),
+                linux_deb: Some(catalog::PlatformAssetInfo {
+                    url: "https://anotherlayer.dev/launcher/AnotherLayer-Launcher_0.1.6_amd64.deb".to_owned(),
+                    sha256: None,
+                }),
+                linux_tar: None,
+            }),
+        };
+
+        let (win_asset, win_sha) =
+            resolve_launcher_asset_from_catalog(&rel, true, false).expect("valid windows asset");
+        assert_eq!(win_asset.name, "AnotherLayer-Launcher_0.1.6_x64-setup.exe");
+        assert_eq!(win_sha, good_sha);
+
+        assert!(
+            resolve_launcher_asset_from_catalog(&rel, false, true).is_none(),
+            "disallowed host must be rejected"
+        );
+        assert!(
+            resolve_launcher_asset_from_catalog(&rel, false, false).is_none(),
+            "asset missing mandatory SHA-256 must be rejected"
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ import "./styles/components.css";
 
 import { api, isTauri } from "./api";
 import { bindBannerEvents, renderBanners } from "./components/banners";
+import { startCoreInstall } from "./components/install";
 import { bindModalEvents, renderModalShell } from "./components/modal";
 import { renderSidebar, resolveDarkMode } from "./components/sidebar";
 import { bindStatusBarEvents, renderStatusBar } from "./components/statusbar";
@@ -130,6 +131,8 @@ async function bootstrap(): Promise<void> {
   const presetParam = !isTauri() ? params.get("preset") : null;
   const simBundleParam = !isTauri() ? params.get("sim_bundle") : null;
   const unselectParam = !isTauri() ? params.get("unselect") : null;
+  const simUpdatesParam = !isTauri() ? params.get("sim_updates") : null;
+  const channelParam = !isTauri() ? params.get("channel") : null;
 
   const validTabs: NavTab[] = ["tests", "run", "plugins", "reports", "settings"];
   if (tabParam && validTabs.includes(tabParam as NavTab)) {
@@ -302,6 +305,23 @@ async function bootstrap(): Promise<void> {
     });
   }
 
+  if (
+    channelParam === "auto" ||
+    channelParam === "stable" ||
+    channelParam === "beta" ||
+    channelParam === "alpha"
+  ) {
+    store.mutate((draft) => {
+      draft.settings.releaseChannel = channelParam;
+    });
+  }
+  if (simUpdatesParam === "1" || simUpdatesParam === "available" || simUpdatesParam === "coming_soon") {
+    const reqChannel = store.get().settings.releaseChannel;
+    void api.checkForUpdates(reqChannel).then((res) => {
+      store.update({ updateCheck: res });
+    });
+  }
+
   store.subscribe(renderApp);
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
     if (store.get().settings.theme === "system") {
@@ -364,6 +384,26 @@ async function bootstrap(): Promise<void> {
       catalog,
       officialPlugins: catalog.officialPlugins,
     });
+    const updateCheck = await api.checkForUpdates(store.get().settings.releaseChannel);
+    store.update({ updateCheck });
+
+    if (isTauri()) {
+      const snap = store.get();
+      if (
+        snap.settings.autoUpdateCore &&
+        updateCheck.catalogSource === "live" &&
+        !updateCheck.coreUpToDate &&
+        snap.hardware.alRunAvailable &&
+        snap.testRun.phase !== "running" &&
+        snap.appRun.phase !== "running" &&
+        snap.installState.activeTool === null
+      ) {
+        void startCoreInstall({
+          auto: true,
+          targetVersionLabel: updateCheck.coreLatestVersion,
+        });
+      }
+    }
   } catch {
     // Offline fallback remains active automatically.
   }

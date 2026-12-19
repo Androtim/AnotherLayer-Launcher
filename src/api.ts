@@ -12,8 +12,11 @@ import type {
   InstalledPlugin,
   InstallProgress,
   LauncherSettings,
+  LauncherUpdateResult,
   LaunchResult,
   OfficialPluginEntry,
+  ReleaseAssets,
+  ReleaseChannel,
   ReleaseInfo,
   RemoteCatalog,
   ReportEntry,
@@ -130,6 +133,7 @@ const DEMO_REPORTS: ReportEntry[] = [
 const DEMO_CATALOG: RemoteCatalog = {
   schemaVersion: 1,
   updatedAt: "2026-12-18T21:00:00Z",
+  defaultChannel: "alpha",
   latest: {
     core: {
       version: DEFAULT_CORE_VERSION,
@@ -150,6 +154,7 @@ const DEMO_CATALOG: RemoteCatalog = {
       notes: null,
     },
   },
+  channels: null,
   banners: [
     {
       id: "alpha-welcome-2026-12",
@@ -219,11 +224,36 @@ const DEMO_CATALOG: RemoteCatalog = {
   source: "live",
 };
 
+interface WirePlatformAssetInfo {
+  url: string;
+  sha256?: string | null;
+}
+
+interface WireReleaseAssets {
+  windows?: WirePlatformAssetInfo | null;
+  linux_appimage?: WirePlatformAssetInfo | null;
+  linux_deb?: WirePlatformAssetInfo | null;
+  linux_tar?: WirePlatformAssetInfo | null;
+}
+
 interface WireReleaseInfo {
   version: string;
   tag: string;
   release_url: string;
   notes?: string | null;
+  assets?: WireReleaseAssets | null;
+}
+
+interface WireChannelReleases {
+  core?: WireReleaseInfo | null;
+  launcher?: WireReleaseInfo | null;
+  layerbench?: WireReleaseInfo | null;
+}
+
+interface WireCatalogChannels {
+  stable?: WireChannelReleases | null;
+  beta?: WireChannelReleases | null;
+  alpha?: WireChannelReleases | null;
 }
 
 interface WireBannerItem {
@@ -243,14 +273,31 @@ interface WireBannerItem {
 interface WireRemoteCatalog {
   schema_version: number;
   updated_at: string;
+  default_channel?: string | null;
   latest: {
     core: WireReleaseInfo;
     launcher: WireReleaseInfo;
     layerbench: WireReleaseInfo;
   };
+  channels?: WireCatalogChannels | null;
   banners: WireBannerItem[];
   official_plugins: OfficialPluginEntry[];
   source: string;
+}
+
+function mapAsset(raw?: WirePlatformAssetInfo | null): { url: string; sha256: string | null } | null {
+  if (!raw || !raw.url) return null;
+  return { url: raw.url, sha256: raw.sha256 ?? null };
+}
+
+function mapReleaseAssets(raw?: WireReleaseAssets | null): ReleaseAssets | null {
+  if (!raw) return null;
+  return {
+    windows: mapAsset(raw.windows),
+    linuxAppimage: mapAsset(raw.linux_appimage),
+    linuxDeb: mapAsset(raw.linux_deb),
+    linuxTar: mapAsset(raw.linux_tar),
+  };
 }
 
 function mapReleaseInfo(raw: WireReleaseInfo): ReleaseInfo {
@@ -259,6 +306,16 @@ function mapReleaseInfo(raw: WireReleaseInfo): ReleaseInfo {
     tag: raw.tag,
     releaseUrl: raw.release_url,
     notes: raw.notes ?? null,
+    assets: mapReleaseAssets(raw.assets),
+  };
+}
+
+function mapChannelReleases(raw?: WireChannelReleases | null) {
+  if (!raw) return null;
+  return {
+    core: raw.core ? mapReleaseInfo(raw.core) : null,
+    launcher: raw.launcher ? mapReleaseInfo(raw.launcher) : null,
+    layerbench: raw.layerbench ? mapReleaseInfo(raw.layerbench) : null,
   };
 }
 
@@ -284,11 +341,19 @@ function mapWireCatalog(raw: WireRemoteCatalog): RemoteCatalog {
   return {
     schemaVersion: raw.schema_version,
     updatedAt: raw.updated_at,
+    defaultChannel: raw.default_channel ?? null,
     latest: {
       core: mapReleaseInfo(raw.latest.core),
       launcher: mapReleaseInfo(raw.latest.launcher),
       layerbench: mapReleaseInfo(raw.latest.layerbench),
     },
+    channels: raw.channels
+      ? {
+          stable: mapChannelReleases(raw.channels.stable),
+          beta: mapChannelReleases(raw.channels.beta),
+          alpha: mapChannelReleases(raw.channels.alpha),
+        }
+      : null,
     banners: (raw.banners ?? []).map(mapBanner),
     officialPlugins: (raw.official_plugins ?? []).map((p) => ({
       ...p,
@@ -405,7 +470,8 @@ export const api = {
   },
 
   async installAnotherLayerCore(
-    onProgress: (p: InstallProgress) => void
+    onProgress: (p: InstallProgress) => void,
+    options?: { requireSha256?: boolean }
   ): Promise<InstallAndHardwarePayload> {
     if (isTauri()) {
       const unlisten = await listen<InstallProgress>("install-progress", (event) => {
@@ -414,7 +480,9 @@ export const api = {
         }
       });
       try {
-        return await invoke<InstallAndHardwarePayload>("install_anotherlayer_core");
+        return await invoke<InstallAndHardwarePayload>("install_anotherlayer_core", {
+          requireSha256: options?.requireSha256 ?? false,
+        });
       } finally {
         unlisten();
       }
@@ -476,6 +544,10 @@ export const api = {
         pluginsDir: "plugins/",
         alwaysSafeMode: false,
         shareAnonymousStats: false,
+        releaseChannel: "auto",
+        autoUpdateCore: true,
+        installedCoreTag: "build-3",
+        installedLayerbenchTag: "v0.4.1",
       },
     };
   },
@@ -552,7 +624,51 @@ export const api = {
         pluginsDir: "plugins/",
         alwaysSafeMode: false,
         shareAnonymousStats: false,
+        releaseChannel: "auto",
+        autoUpdateCore: true,
+        installedCoreTag: "build-3",
+        installedLayerbenchTag: "v0.4.1",
       },
+    };
+  },
+
+  async installLauncherUpdate(
+    onProgress: (p: InstallProgress) => void
+  ): Promise<LauncherUpdateResult> {
+    if (isTauri()) {
+      const unlisten = await listen<InstallProgress>("install-progress", (event) => {
+        if (event.payload.tool === "launcher") {
+          onProgress(event.payload);
+        }
+      });
+      try {
+        return await invoke<LauncherUpdateResult>("install_launcher_update");
+      } finally {
+        unlisten();
+      }
+    }
+
+    const steps: InstallProgress[] = [
+      { tool: "launcher", stage: "metadata", percent: 12, message: "Preparing Launcher 0.1.6 update..." },
+      { tool: "launcher", stage: "checksum", percent: 24, message: "Fetching SHA-256 checksums for v0.1.6..." },
+      { tool: "launcher", stage: "download", percent: 72, message: "Downloading AnotherLayer-Launcher_0.1.6_x64-setup.exe..." },
+      { tool: "launcher", stage: "verify", percent: 94, message: "SHA-256 verified. Preparing update..." },
+      { tool: "launcher", stage: "done", percent: 100, message: "Verified installer started for v0.1.6." },
+    ];
+    for (const s of steps) {
+      onProgress(s);
+      await new Promise((r) => window.setTimeout(r, 120));
+    }
+    return {
+      version: "0.1.6",
+      tag: "v0.1.6",
+      assetName: "AnotherLayer-Launcher_0.1.6_x64-setup.exe",
+      installedPath: "C:\\Users\\Demo\\AppData\\Local\\dev.anotherlayer.launcher\\updates\\AnotherLayer-Launcher_0.1.6_x64-setup.exe",
+      sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      sha256Verified: true,
+      action: "installer_launched",
+      shouldExit: false,
+      message: "Preview mode: verified installer would launch for Launcher v0.1.6 (SHA-256 verified).",
     };
   },
 
@@ -933,26 +1049,86 @@ export const api = {
     };
   },
 
-  async checkForUpdates(): Promise<UpdateCheckResult> {
+  async checkForUpdates(requestedChannel?: ReleaseChannel): Promise<UpdateCheckResult> {
     if (isTauri()) {
       return invoke<UpdateCheckResult>("check_for_updates");
     }
+    const params = previewParams();
+    const simUpdates = params.get("sim_updates");
+    const channel: ReleaseChannel =
+      requestedChannel ||
+      ((params.get("channel") as ReleaseChannel | null) ?? "auto");
+    const isComingSoon =
+      simUpdates === "coming_soon" || channel === "stable" || channel === "beta";
+    const hasUpdates = simUpdates === "1" || simUpdates === "available";
     const badge = formatCoreBadge(DEMO_CATALOG);
+
+    if (hasUpdates) {
+      return {
+        upToDate: false,
+        currentLabel: `Launcher v${LAUNCHER_VERSION} · ${badge}`,
+        latestLabel: "Launcher v0.1.6 & Core Build 4",
+        releaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases/tag/v0.1.6",
+        note: "New Public Alpha updates are available. All updates are SHA-256 verified before running.",
+        launcherUpToDate: false,
+        launcherCurrentVersion: LAUNCHER_VERSION,
+        launcherLatestVersion: "0.1.6",
+        launcherLatestTag: "v0.1.6",
+        launcherReleaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases/tag/v0.1.6",
+        coreUpToDate: false,
+        coreCurrentLabel: badge,
+        coreLatestVersion: "Build 4",
+        coreLatestTag: "build-4",
+        coreReleaseUrl: "https://github.com/Androtim/AnotherLayer/releases/tag/build-4",
+        layerbenchUpToDate: true,
+        layerbenchCurrentTag: "v0.4.1",
+        layerbenchLatestVersion: "0.4.1",
+        layerbenchLatestTag: "v0.4.1",
+        layerbenchReleaseUrl: "https://github.com/Androtim/LayerBench/releases/tag/v0.4.1",
+        catalogSource: "live",
+        requestedChannel: channel,
+        effectiveChannel: "alpha",
+        defaultChannel: "alpha",
+        channelComingSoon: isComingSoon,
+        channelNotice: isComingSoon
+          ? `${channel === "beta" ? "Beta" : "Stable"} is coming soon. Alpha is currently active during public testing.`
+          : null,
+        channelAvailability: { stable: false, beta: false, alpha: true },
+      };
+    }
+
     return {
       upToDate: true,
       currentLabel: `Launcher v${LAUNCHER_VERSION} · ${badge}`,
       latestLabel: `v${LAUNCHER_VERSION} / ${DEFAULT_CORE_VERSION}`,
       releaseUrl: REPO_URLS.anotherLayerReleases,
-      note: "Both Launcher and AnotherLayer core match the latest release. Updates never install silently.",
+      note: isComingSoon
+        ? `${channel === "beta" ? "Beta" : "Stable"} is coming soon. Alpha is currently active during public testing. Everything on the active channel is up to date.`
+        : "Launcher, AnotherLayer Core, and LayerBench match the latest Public Alpha release. All updates are SHA-256 verified.",
       launcherUpToDate: true,
       launcherCurrentVersion: LAUNCHER_VERSION,
       launcherLatestVersion: DEMO_CATALOG.latest.launcher.version,
+      launcherLatestTag: DEMO_CATALOG.latest.launcher.tag,
       launcherReleaseUrl: DEMO_CATALOG.latest.launcher.releaseUrl,
       coreUpToDate: true,
       coreCurrentLabel: badge,
       coreLatestVersion: DEMO_CATALOG.latest.core.version,
+      coreLatestTag: DEMO_CATALOG.latest.core.tag,
       coreReleaseUrl: DEMO_CATALOG.latest.core.releaseUrl,
+      layerbenchUpToDate: true,
+      layerbenchCurrentTag: "v0.4.1",
+      layerbenchLatestVersion: DEMO_CATALOG.latest.layerbench.version,
+      layerbenchLatestTag: DEMO_CATALOG.latest.layerbench.tag,
+      layerbenchReleaseUrl: DEMO_CATALOG.latest.layerbench.releaseUrl,
       catalogSource: DEMO_CATALOG.source,
+      requestedChannel: channel,
+      effectiveChannel: "alpha",
+      defaultChannel: "alpha",
+      channelComingSoon: isComingSoon,
+      channelNotice: isComingSoon
+        ? `${channel === "beta" ? "Beta" : "Stable"} is coming soon. Alpha is currently active during public testing.`
+        : null,
+      channelAvailability: { stable: false, beta: false, alpha: true },
     };
   },
 

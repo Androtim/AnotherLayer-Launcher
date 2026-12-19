@@ -3,6 +3,53 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReleaseChannel {
+    #[default]
+    Auto,
+    Stable,
+    Beta,
+    Alpha,
+}
+
+impl ReleaseChannel {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+            Self::Alpha => "alpha",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Stable => "Stable",
+            Self::Beta => "Beta",
+            Self::Alpha => "Alpha",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "stable" => Some(Self::Stable),
+            "beta" => Some(Self::Beta),
+            "alpha" => Some(Self::Alpha),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherSettings {
@@ -16,6 +63,14 @@ pub struct LauncherSettings {
     pub plugins_dir: String,
     pub always_safe_mode: bool,
     pub share_anonymous_stats: bool,
+    #[serde(default)]
+    pub release_channel: ReleaseChannel,
+    #[serde(default = "default_true")]
+    pub auto_update_core: bool,
+    #[serde(default)]
+    pub installed_core_tag: String,
+    #[serde(default)]
+    pub installed_layerbench_tag: String,
 }
 
 impl Default for LauncherSettings {
@@ -30,6 +85,10 @@ impl Default for LauncherSettings {
             plugins_dir: "plugins".to_owned(),
             always_safe_mode: false,
             share_anonymous_stats: false,
+            release_channel: ReleaseChannel::Auto,
+            auto_update_core: true,
+            installed_core_tag: String::new(),
+            installed_layerbench_tag: String::new(),
         }
     }
 }
@@ -163,5 +222,25 @@ mod tests {
         let loaded = load_profiles(&file);
         assert_eq!(loaded, profiles);
         let _ = fs::remove_file(&file);
+    }
+
+    #[test]
+    fn legacy_settings_json_defaults_release_channel_and_auto_update() {
+        let legacy = r#"{
+          "theme": "dark",
+          "language": "English",
+          "coreBuildLabel": "Public Alpha · Build 2",
+          "alRunPath": "al-run",
+          "reportsDir": "reports",
+          "pluginsDir": "plugins",
+          "alwaysSafeMode": false,
+          "shareAnonymousStats": false
+        }"#;
+        let parsed: LauncherSettings = serde_json::from_str(legacy).expect("legacy parses");
+        assert_eq!(parsed.theme, "dark");
+        assert_eq!(parsed.release_channel, ReleaseChannel::Auto);
+        assert!(parsed.auto_update_core);
+        assert!(parsed.installed_core_tag.is_empty());
+        assert!(parsed.installed_layerbench_tag.is_empty());
     }
 }

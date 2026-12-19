@@ -4,21 +4,111 @@ import {
   locateAlRunAndRefresh,
   locateLayerBenchAndRefresh,
   startCoreInstall,
+  startLauncherUpdate,
   startLayerBenchInstall,
 } from "../components/install";
 import { iconSvg } from "../icons";
 import { store } from "../state";
-import type { LauncherSettings, ThemePreference } from "../types";
+import type {
+  LauncherSettings,
+  ReleaseChannel,
+  RemoteCatalog,
+  ThemePreference,
+  UpdateCheckResult,
+} from "../types";
 import { esc } from "../utils/html";
 import { formatCoreBadge, getCoreVersion } from "../utils/version";
 
+function channelTitle(ch: string): string {
+  switch (ch) {
+    case "stable":
+      return "Stable";
+    case "beta":
+      return "Beta";
+    default:
+      return "Alpha";
+  }
+}
+
+function getChannelAvailability(
+  catalog: RemoteCatalog,
+  updateCheck: UpdateCheckResult | null
+): { stable: boolean; beta: boolean; alpha: boolean; defaultChannel: string } {
+  if (updateCheck) {
+    return {
+      stable: updateCheck.channelAvailability.stable,
+      beta: updateCheck.channelAvailability.beta,
+      alpha: updateCheck.channelAvailability.alpha,
+      defaultChannel: updateCheck.defaultChannel,
+    };
+  }
+  return {
+    stable: Boolean(catalog.channels?.stable),
+    beta: Boolean(catalog.channels?.beta),
+    alpha: true,
+    defaultChannel: catalog.defaultChannel || "alpha",
+  };
+}
+
+function describeChannel(
+  selected: ReleaseChannel,
+  availability: { stable: boolean; beta: boolean; alpha: boolean; defaultChannel: string },
+  updateCheck: UpdateCheckResult | null
+): { comingSoon: boolean; text: string } {
+  if (updateCheck?.channelComingSoon && updateCheck.channelNotice) {
+    return { comingSoon: true, text: updateCheck.channelNotice };
+  }
+  if (selected === "auto") {
+    const active = channelTitle(updateCheck?.effectiveChannel || availability.defaultChannel);
+    return {
+      comingSoon: false,
+      text: `Follows the recommended channel (currently ${active}).`,
+    };
+  }
+  if (selected === "stable") {
+    if (!availability.stable) {
+      return {
+        comingSoon: true,
+        text: "Stable is coming soon. Alpha is currently active during public testing.",
+      };
+    }
+    return { comingSoon: false, text: "Receives verified stable releases only." };
+  }
+  if (selected === "beta") {
+    if (!availability.beta) {
+      return {
+        comingSoon: true,
+        text: "Beta is coming soon. Alpha is currently active during public testing.",
+      };
+    }
+    return { comingSoon: false, text: "Receives early beta releases ahead of stable." };
+  }
+  return {
+    comingSoon: false,
+    text: "Public testing builds with the latest features.",
+  };
+}
+
 export function renderSettingsPage(): string {
-  const { settings, updateCheck, hardware, tools, catalog, installState } = store.get();
+  const {
+    settings,
+    updateCheck,
+    autoUpdateNote,
+    launcherUpdateNote,
+    hardware,
+    tools,
+    catalog,
+    installState,
+  } = store.get();
   const dismissedAny = hasDismissedBanners();
   const alBusy = installState.activeTool === "anotherlayer";
   const lbBusy = installState.activeTool === "layerbench";
+  const launcherBusy = installState.activeTool === "launcher";
   const anyBusy = installState.activeTool !== null;
   const lbVersion = catalog.latest.layerbench.version || "0.4.1";
+
+  const availability = getChannelAvailability(catalog, updateCheck);
+  const channelDesc = describeChannel(settings.releaseChannel, availability, updateCheck);
 
   return `
     <div class="page-inner settings-compact">
@@ -56,21 +146,119 @@ export function renderSettingsPage(): string {
       <h2 class="section-title">Updates</h2>
       <div class="panel">
         <div class="row">
+          ${iconSvg("refresh")}
+          <div class="row-copy">
+            <div class="flex" style="gap: 8px;">
+              <b>Release channel</b>
+              ${channelDesc.comingSoon ? `<span class="badge badge-warn">Coming soon</span>` : ""}
+            </div>
+            <p>${esc(channelDesc.text)}</p>
+          </div>
+          <select id="setting-release-channel" aria-label="Release channel">
+            <option value="auto" ${settings.releaseChannel === "auto" ? "selected" : ""}>Auto (Recommended)</option>
+            <option value="stable" ${settings.releaseChannel === "stable" ? "selected" : ""}>${availability.stable ? "Stable" : "Stable (Coming soon)"}</option>
+            <option value="beta" ${settings.releaseChannel === "beta" ? "selected" : ""}>${availability.beta ? "Beta" : "Beta (Coming soon)"}</option>
+            <option value="alpha" ${settings.releaseChannel === "alpha" ? "selected" : ""}>Alpha</option>
+          </select>
+        </div>
+        <div class="row">
+          ${iconSvg("shield")}
+          <div class="row-copy">
+            <b>Auto-update AnotherLayer Core</b>
+            <p>Automatically installs verified Core updates on startup when no test or app is running.</p>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            id="setting-auto-update-core"
+            aria-label="Auto-update AnotherLayer Core"
+            ${settings.autoUpdateCore ? "checked" : ""}
+          />
+        </div>
+        <div class="row row-wrap">
           ${iconSvg("cube")}
           <div class="row-copy">
             <b>AnotherLayer core · ${esc(getCoreVersion(catalog))}</b>
-            <p>Launcher v${LAUNCHER_VERSION} · Updates require your approval and SHA-256 verification. Never silent.</p>
+            <p>Launcher v${LAUNCHER_VERSION} · All updates are SHA-256 verified before running.</p>
           </div>
-          <button type="button" data-action="check-updates">Check for updates</button>
+          <button type="button" data-action="check-updates" ${anyBusy ? "disabled" : ""}>Check for updates</button>
         </div>
+        ${
+          autoUpdateNote
+            ? `
+            <div class="row update-note-row">
+              ${iconSvg("check")}
+              <div class="row-copy">
+                <b>${esc(autoUpdateNote)}</b>
+              </div>
+              <span class="badge badge-ok">Verified</span>
+            </div>
+          `
+            : ""
+        }
+        ${
+          launcherUpdateNote
+            ? `
+            <div class="row update-note-row">
+              ${iconSvg("check")}
+              <div class="row-copy">
+                <b>${esc(launcherUpdateNote)}</b>
+              </div>
+              <span class="badge badge-ok">Verified</span>
+            </div>
+          `
+            : ""
+        }
         ${
           updateCheck
             ? `
-            <div class="row">
+            <div class="row row-wrap update-status-row">
               ${iconSvg(updateCheck.upToDate ? "check" : "alert")}
               <div class="row-copy">
-                <b>${updateCheck.upToDate ? "You are up to date" : `Update available: ${esc(updateCheck.latestLabel)}`}</b>
+                <div class="flex" style="gap: 8px; flex-wrap: wrap;">
+                  <b>${updateCheck.upToDate ? "You are up to date" : `Update available: ${esc(updateCheck.latestLabel)}`}</b>
+                  <span class="badge ${updateCheck.upToDate ? "badge-ok" : "badge-warn"}">
+                    ${updateCheck.catalogSource === "live" ? "Live check" : "Offline cache"}
+                  </span>
+                </div>
                 <p>${esc(updateCheck.note)}</p>
+                ${
+                  launcherBusy || alBusy || lbBusy
+                    ? `<progress class="inline-progress" max="100" value="${installState.percent}"></progress>
+                       <p>${esc(installState.message)}</p>`
+                    : ""
+                }
+                ${
+                  !updateCheck.launcherUpToDate ||
+                  !updateCheck.coreUpToDate ||
+                  !updateCheck.layerbenchUpToDate
+                    ? `
+                    <div class="update-actions">
+                      ${
+                        !updateCheck.launcherUpToDate
+                          ? `<button type="button" class="btn-sm btn-primary" data-action="update-launcher" ${anyBusy ? "disabled" : ""}>
+                              ${launcherBusy ? `Updating Launcher (${installState.percent}%)` : `Update Launcher to v${esc(updateCheck.launcherLatestVersion)}`}
+                            </button>`
+                          : ""
+                      }
+                      ${
+                        !updateCheck.coreUpToDate
+                          ? `<button type="button" class="btn-sm ${updateCheck.launcherUpToDate ? "btn-primary" : ""}" data-action="update-core" ${anyBusy ? "disabled" : ""}>
+                              ${alBusy ? `Updating Core (${installState.percent}%)` : `Update Core to ${esc(updateCheck.coreLatestVersion)}`}
+                            </button>`
+                          : ""
+                      }
+                      ${
+                        !updateCheck.layerbenchUpToDate
+                          ? `<button type="button" class="btn-sm" data-action="update-layerbench" ${anyBusy ? "disabled" : ""}>
+                              ${lbBusy ? `Updating LayerBench (${installState.percent}%)` : `Update LayerBench to v${esc(updateCheck.layerbenchLatestVersion)}`}
+                            </button>`
+                          : ""
+                      }
+                    </div>
+                  `
+                    : ""
+                }
                 <div class="update-links">
                   <span class="update-version-item">
                     Launcher: <b>v${esc(updateCheck.launcherLatestVersion)}</b>
@@ -80,11 +268,12 @@ export function renderSettingsPage(): string {
                     Core: <b>${esc(updateCheck.coreLatestVersion)}</b>
                     <a href="${esc(updateCheck.coreReleaseUrl)}" data-external-link="${esc(updateCheck.coreReleaseUrl)}">Releases ${iconSvg("external")}</a>
                   </span>
+                  <span class="update-version-item">
+                    LayerBench: <b>v${esc(updateCheck.layerbenchLatestVersion)}</b>
+                    <a href="${esc(updateCheck.layerbenchReleaseUrl)}" data-external-link="${esc(updateCheck.layerbenchReleaseUrl)}">Releases ${iconSvg("external")}</a>
+                  </span>
                 </div>
               </div>
-              <span class="badge ${updateCheck.upToDate ? "badge-ok" : "badge-warn"}">
-                ${updateCheck.catalogSource === "live" ? "Live check" : "Offline cache"}
-              </span>
             </div>
           `
             : ""
@@ -251,13 +440,47 @@ export function bindSettingsEvents(root: HTMLElement): void {
     updateSettings({ theme });
   });
 
+  root
+    .querySelector<HTMLSelectElement>("#setting-release-channel")
+    ?.addEventListener("change", async (e) => {
+      const releaseChannel = (e.target as HTMLSelectElement).value as ReleaseChannel;
+      const next = { ...store.get().settings, releaseChannel };
+      store.update({ settings: next, launcherUpdateNote: null });
+      await api.saveSettings(next);
+      try {
+        const result = await api.checkForUpdates(releaseChannel);
+        store.update({ updateCheck: result });
+      } catch (err) {
+        store.showToast(`Update check failed: ${String(err)}`);
+      }
+    });
+
+  root
+    .querySelector<HTMLInputElement>("#setting-auto-update-core")
+    ?.addEventListener("change", (e) => {
+      updateSettings({ autoUpdateCore: (e.target as HTMLInputElement).checked });
+    });
+
   root.querySelector('[data-action="check-updates"]')?.addEventListener("click", async () => {
     try {
-      const result = await api.checkForUpdates();
+      const result = await api.checkForUpdates(store.get().settings.releaseChannel);
       store.update({ updateCheck: result });
     } catch (err) {
       store.showToast(`Update check failed: ${String(err)}`);
     }
+  });
+
+  root.querySelector('[data-action="update-launcher"]')?.addEventListener("click", () => {
+    void startLauncherUpdate();
+  });
+
+  root.querySelector('[data-action="update-core"]')?.addEventListener("click", () => {
+    const targetLabel = store.get().updateCheck?.coreLatestVersion;
+    void startCoreInstall({ targetVersionLabel: targetLabel });
+  });
+
+  root.querySelector('[data-action="update-layerbench"]')?.addEventListener("click", () => {
+    void startLayerBenchInstall();
   });
 
   root.querySelector('[data-action="reset-banners"]')?.addEventListener("click", () => {

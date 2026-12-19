@@ -71,6 +71,7 @@ pub struct BenchmarkRun {
     busy: Arc<AtomicBool>,
     dir: PathBuf,
     staging: PathBuf,
+    keep_backup: bool,
 }
 
 impl BenchmarkRun {
@@ -93,6 +94,7 @@ impl BenchmarkRun {
             busy: Arc::clone(busy),
             dir: dir.to_owned(),
             staging,
+            keep_backup: false,
         })
     }
 
@@ -100,7 +102,7 @@ impl BenchmarkRun {
         &self.staging
     }
 
-    fn publish(&self) -> Result<BenchmarkSummary, String> {
+    fn publish(&mut self) -> Result<BenchmarkSummary, String> {
         let report =
             ensure_report_file_contained(&self.staging, BENCHMARK_REPORT).map_err(|_| {
                 "LayerBench did not write a new report. See the run log for details.".to_owned()
@@ -110,14 +112,47 @@ impl BenchmarkRun {
         let summary = serde_json::from_slice::<BenchmarkSummary>(&data)
             .map_err(|e| format!("LayerBench wrote an invalid report: {e}"))?;
         let image = ensure_report_file_contained(&self.staging, BENCHMARK_SCREENSHOT)?;
-        fs::rename(image, self.dir.join(BENCHMARK_SCREENSHOT))
-            .map_err(|e| format!("Cannot save the LayerBench screenshot: {e}"))?;
-        fs::rename(report, self.dir.join(BENCHMARK_REPORT))
-            .map_err(|e| format!("Cannot save the LayerBench report: {e}"))?;
+        // Windows can refuse to replace a report that another program has open.
+        // Keep the old frame until the JSON rename succeeds.
+        let frame = self.dir.join(BENCHMARK_SCREENSHOT);
+        let backup = self.staging.join("previous-frame.png");
+        let had_frame = match fs::symlink_metadata(&frame) {
+            Ok(meta) if meta.is_file() => {
+                fs::rename(&frame, &backup)
+                    .map_err(|e| format!("Cannot back up the LayerBench screenshot: {e}"))?;
+                true
+            }
+            Ok(_) => return Err("The screenshot destination must be a regular file.".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(format!("Cannot inspect the screenshot destination: {e}")),
+        };
+        let save_image = fs::rename(image, &frame);
+        let frame_moved = save_image.is_ok();
+        let result = save_image
+            .map_err(|e| format!("Cannot save the LayerBench screenshot: {e}"))
+            .and_then(|_| {
+                fs::rename(report, self.dir.join(BENCHMARK_REPORT))
+                    .map_err(|e| format!("Cannot save the LayerBench report: {e}"))
+            });
+        if let Err(err) = result {
+            if had_frame {
+                if let Err(e) = fs::rename(&backup, &frame) {
+                    self.keep_backup = true;
+                    return Err(format!(
+                        "{err}. Cannot restore the previous screenshot: {e}. It remains at {}",
+                        backup.display()
+                    ));
+                }
+            } else if frame_moved {
+                fs::remove_file(&frame)
+                    .map_err(|e| format!("{err}. Cannot remove the new screenshot: {e}"))?;
+            }
+            return Err(err);
+        }
         Ok(summary)
     }
 
-    pub fn finish(self, done: &mut crate::runner::RunDoneEvent) -> Option<String> {
+    pub fn finish(mut self, done: &mut crate::runner::RunDoneEvent) -> Option<String> {
         match self.publish() {
             Ok(summary) => {
                 if !summary.overall_pass && done.error.is_none() {
@@ -127,9 +162,12 @@ impl BenchmarkRun {
                 Some(BENCHMARK_REPORT.to_owned())
             }
             Err(err) => {
-                if done.error.is_none() {
-                    done.error = Some(err);
-                }
+                // A failed rollback includes the backup path even if waiting for
+                // the child also failed.
+                done.error = Some(match done.error.take() {
+                    Some(previous) => format!("{previous}\n{err}"),
+                    None => err,
+                });
                 None
             }
         }
@@ -138,7 +176,9 @@ impl BenchmarkRun {
 
 impl Drop for BenchmarkRun {
     fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.staging);
+        if !self.keep_backup {
+            let _ = fs::remove_dir_all(&self.staging);
+        }
         self.busy.store(false, Ordering::Release);
     }
 }
@@ -295,6 +335,7 @@ mod tests {
         assert_eq!(stale.finish(&mut done), None);
         assert!(done.error.take().unwrap().contains("new report"));
         let invalid = BenchmarkRun::begin(&busy, &dir).unwrap();
+        let stage = invalid.working_dir().to_owned();
         fs::write(
             invalid.working_dir().join(BENCHMARK_REPORT),
             format!("{json}}}"),
@@ -302,11 +343,48 @@ mod tests {
         .unwrap();
         assert_eq!(invalid.finish(&mut done), None);
         assert!(done.error.unwrap().contains("invalid report"));
+        assert!(!stage.exists());
         assert_eq!(
             fs::read_to_string(dir.join(BENCHMARK_REPORT)).unwrap(),
             json
         );
         assert!(!busy.load(Ordering::Acquire));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_report_rename_restores_the_previous_screenshot() {
+        let dir = temp_dir("rollback");
+        let screenshot = dir.join(BENCHMARK_SCREENSHOT);
+        // A directory at the JSON destination forces the second rename to fail.
+        fs::create_dir(dir.join(BENCHMARK_REPORT)).unwrap();
+        for existing in [false, true] {
+            if existing {
+                fs::write(&screenshot, b"old").unwrap();
+            }
+            let run = BenchmarkRun::begin(&Arc::default(), &dir).unwrap();
+            let stage = run.working_dir().to_owned();
+            fs::write(stage.join(BENCHMARK_REPORT), r#"{"overall_pass":true}"#).unwrap();
+            fs::write(stage.join(BENCHMARK_SCREENSHOT), b"new").unwrap();
+            let mut done = crate::runner::RunDoneEvent {
+                exit_code: Some(0),
+                error: None,
+                duration_ms: 10,
+            };
+            if existing {
+                done.error = Some("Child process error".into());
+            }
+            assert_eq!(run.finish(&mut done), None);
+            let error = done.error.unwrap();
+            assert!(error.contains("Cannot save the LayerBench report"));
+            assert_eq!(error.contains("Child process error"), existing);
+            if existing {
+                assert_eq!(fs::read(&screenshot).unwrap(), b"old");
+            } else {
+                assert!(!screenshot.exists());
+            }
+            assert!(!stage.exists());
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -201,6 +201,15 @@ pub fn prepare_app_launch(
         let automatic = profile.is_automatic_benchmark();
         profile.executable_path = layerbench_exe(detected)?.display().to_string();
         if automatic {
+            // Each automatic launch runs in a new directory. Keep an explicit
+            // relative cache anchored to the launcher's original working directory.
+            let cache = profile.custom_cache_dir.trim();
+            if !cache.is_empty() && Path::new(cache).is_relative() {
+                profile.custom_cache_dir = std::path::absolute(cache)
+                    .map_err(|e| format!("Cannot resolve the shader cache folder: {e}"))?
+                    .display()
+                    .to_string();
+            }
             // LayerBench prints help and exits when it receives no arguments.
             profile.extra_args = BENCHMARK_ARGS.to_owned();
             return benchmark_dir(reports_dir).map(Some);
@@ -497,6 +506,19 @@ mod tests {
                     .args,
                 args
             );
+        }
+
+        let relative = "my shader cache";
+        let absolute = std::path::absolute(relative).unwrap();
+        for (index, cache) in [relative, absolute.to_str().unwrap()]
+            .into_iter()
+            .enumerate()
+        {
+            let mut profile = crate::profiles::load_profiles(&file).remove(0);
+            profile.custom_cache_dir = cache.to_owned();
+            prepare_app_launch(&mut profile, guest, &reports.join(format!("run-{index}"))).unwrap();
+            let built = build_al_run_command(&profile, true, false, "").unwrap();
+            assert_eq!(Path::new(&built.env["AL_SHADER_CACHE_DIR"]), absolute);
         }
 
         let mut saved = crate::profiles::load_profiles(&file).remove(0);

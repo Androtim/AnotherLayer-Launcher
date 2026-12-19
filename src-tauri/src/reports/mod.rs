@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -10,7 +11,19 @@ use zip::{CompressionMethod, ZipWriter};
 
 pub const BENCHMARK_REPORT: &str = "layerbench-report.json";
 
+#[cfg(test)]
 const BENCHMARK_SCREENSHOT: &str = "layerbench_frame.png";
+
+fn is_benchmark_report_name(name: &str) -> bool {
+    use crate::runner::BenchmarkPreset;
+    [
+        BenchmarkPreset::Standard,
+        BenchmarkPreset::Heavy,
+        BenchmarkPreset::Extreme,
+    ]
+    .iter()
+    .any(|preset| preset.report_file().eq_ignore_ascii_case(name))
+}
 
 #[derive(Deserialize)]
 struct BenchmarkSummary {
@@ -44,7 +57,7 @@ impl BenchmarkSummary {
 
 fn report_preview(name: &str, text: &str) -> (String, String) {
     let mut preview = text.chars().take(2400).collect();
-    let warning = if name == BENCHMARK_REPORT {
+    let warning = if is_benchmark_report_name(name) {
         match serde_json::from_str::<BenchmarkSummary>(text) {
             Ok(report) if report.overall_pass => false,
             Ok(report) => {
@@ -74,11 +87,21 @@ pub struct BenchmarkRun {
     busy: Arc<AtomicBool>,
     dir: PathBuf,
     staging: PathBuf,
+    report_file: &'static str,
+    screenshot_file: &'static str,
     keep_backup: bool,
 }
 
 impl BenchmarkRun {
     pub fn begin(busy: &Arc<AtomicBool>, dir: &Path) -> Result<Self, String> {
+        Self::begin_with_preset(busy, dir, crate::runner::BenchmarkPreset::Standard)
+    }
+
+    pub fn begin_with_preset(
+        busy: &Arc<AtomicBool>,
+        dir: &Path,
+        preset: crate::runner::BenchmarkPreset,
+    ) -> Result<Self, String> {
         let nonce = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
@@ -97,6 +120,8 @@ impl BenchmarkRun {
             busy: Arc::clone(busy),
             dir: dir.to_owned(),
             staging,
+            report_file: preset.report_file(),
+            screenshot_file: preset.screenshot_file(),
             keep_backup: false,
         })
     }
@@ -107,17 +132,17 @@ impl BenchmarkRun {
 
     fn publish(&mut self) -> Result<BenchmarkSummary, String> {
         let report =
-            ensure_report_file_contained(&self.staging, BENCHMARK_REPORT).map_err(|_| {
+            ensure_report_file_contained(&self.staging, self.report_file).map_err(|_| {
                 "LayerBench did not write a new report. See the run log for details.".to_owned()
             })?;
         let data =
             fs::read(&report).map_err(|e| format!("Cannot read the LayerBench report: {e}"))?;
         let summary = serde_json::from_slice::<BenchmarkSummary>(&data)
             .map_err(|e| format!("LayerBench wrote an invalid report: {e}"))?;
-        let image = ensure_report_file_contained(&self.staging, BENCHMARK_SCREENSHOT)?;
+        let image = ensure_report_file_contained(&self.staging, self.screenshot_file)?;
         // Windows can refuse to replace a report that another program has open.
         // Keep the old frame until the JSON rename succeeds.
-        let frame = self.dir.join(BENCHMARK_SCREENSHOT);
+        let frame = self.dir.join(self.screenshot_file);
         let backup = self.staging.join("previous-frame.png");
         let had_frame = match fs::symlink_metadata(&frame) {
             Ok(meta) if meta.is_file() => {
@@ -134,7 +159,7 @@ impl BenchmarkRun {
         let result = save_image
             .map_err(|e| format!("Cannot save the LayerBench screenshot: {e}"))
             .and_then(|_| {
-                fs::rename(report, self.dir.join(BENCHMARK_REPORT))
+                fs::rename(report, self.dir.join(self.report_file))
                     .map_err(|e| format!("Cannot save the LayerBench report: {e}"))
             });
         if let Err(err) = result {
@@ -162,7 +187,7 @@ impl BenchmarkRun {
                     done.error =
                         Some("LayerBench reported failed checks. See Reports for details.".into());
                 }
-                Some(BENCHMARK_REPORT.to_owned())
+                Some(self.report_file.to_owned())
             }
             Err(err) => {
                 // A failed rollback includes the backup path even if waiting for
@@ -304,18 +329,29 @@ fn pick_bundle_path(canon_root: &Path, timestamp: &str) -> PathBuf {
     canon_root.join(format!("anotherlayer-reports-{timestamp}-{nanos}.zip"))
 }
 
-/// Bundles all safe, regular report files from `reports_dir` into a single `.zip` archive.
-pub fn export_reports_bundle(reports_dir: &Path) -> Result<ExportBundleResult, String> {
+/// Bundles safe, regular report files from `reports_dir` into a single `.zip` archive.
+/// When `selected_files` is `None`, all bundleable non-zip report files are included.
+/// When `Some(names)` is provided, every requested filename is validated for containment
+/// and only those chosen non-zip files are bundled.
+pub fn export_reports_bundle(
+    reports_dir: &Path,
+    selected_files: Option<Vec<String>>,
+) -> Result<ExportBundleResult, String> {
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    export_reports_bundle_at(reports_dir, &format_utc_timestamp(now_secs))
+    export_reports_bundle_at(
+        reports_dir,
+        &format_utc_timestamp(now_secs),
+        selected_files.as_deref(),
+    )
 }
 
 fn export_reports_bundle_at(
     reports_dir: &Path,
     timestamp: &str,
+    selected_files: Option<&[String]>,
 ) -> Result<ExportBundleResult, String> {
     if !reports_dir.exists() {
         return Err(
@@ -326,26 +362,47 @@ fn export_reports_bundle_at(
 
     let canon_root = fs::canonicalize(reports_dir)
         .map_err(|e| format!("failed resolving reports directory: {e}"))?;
-    let dir_iter = fs::read_dir(&canon_root)
-        .map_err(|e| format!("failed reading {}: {e}", canon_root.display()))?;
 
     let mut targets: Vec<(String, PathBuf)> = Vec::new();
-    for item in dir_iter.flatten() {
-        let name = item.file_name().to_string_lossy().into_owned();
-        if !is_bundleable_report_name(&name) {
-            continue;
+    match selected_files {
+        Some(names) => {
+            if names.is_empty() {
+                return Err("Select at least one report file to export.".to_owned());
+            }
+            let mut seen = HashSet::new();
+            for raw_name in names {
+                let contained = ensure_report_file_contained(&canon_root, raw_name)?;
+                if raw_name.to_ascii_lowercase().ends_with(".zip") {
+                    continue;
+                }
+                if seen.insert(raw_name.clone()) {
+                    targets.push((raw_name.clone(), contained));
+                }
+            }
+            if targets.is_empty() {
+                return Err("Select at least one non-zip report file to export.".to_owned());
+            }
         }
-        let Ok(contained) = ensure_report_file_contained(&canon_root, &name) else {
-            continue;
-        };
-        targets.push((name, contained));
-    }
-
-    if targets.is_empty() {
-        return Err(
-            "No report files found in reports/ to bundle yet. Run Quick Check or Benchmark first."
-                .to_owned(),
-        );
+        None => {
+            let dir_iter = fs::read_dir(&canon_root)
+                .map_err(|e| format!("failed reading {}: {e}", canon_root.display()))?;
+            for item in dir_iter.flatten() {
+                let name = item.file_name().to_string_lossy().into_owned();
+                if !is_bundleable_report_name(&name) {
+                    continue;
+                }
+                let Ok(contained) = ensure_report_file_contained(&canon_root, &name) else {
+                    continue;
+                };
+                targets.push((name, contained));
+            }
+            if targets.is_empty() {
+                return Err(
+                    "No report files found in reports/ to bundle yet. Run Quick Check or Benchmark first."
+                        .to_owned(),
+                );
+            }
+        }
     }
 
     targets.sort_by(|a, b| a.0.cmp(&b.0));
@@ -717,7 +774,7 @@ mod tests {
         fs::write(dir.join("previous.zip"), b"not a recursive entry").unwrap();
         fs::create_dir(dir.join("layerbench-nested.json")).unwrap();
 
-        let res = export_reports_bundle_at(&dir, "20261219-233700").expect("bundle succeeds");
+        let res = export_reports_bundle_at(&dir, "20261219-233700", None).expect("bundle succeeds");
         assert_eq!(res.file_name, "anotherlayer-reports-20261219-233700.zip");
         assert_eq!(res.file_count, files.len());
         assert!(res.size_bytes > 0);
@@ -741,7 +798,7 @@ mod tests {
         }
 
         // Second export in the same second picks a non-colliding suffix and does not include the first zip.
-        let res2 = export_reports_bundle_at(&dir, "20261219-233700").expect("second bundle");
+        let res2 = export_reports_bundle_at(&dir, "20261219-233700", None).expect("second bundle");
         assert_eq!(res2.file_name, "anotherlayer-reports-20261219-233700-2.zip");
         assert_eq!(res2.file_count, files.len());
 
@@ -763,11 +820,11 @@ mod tests {
         fs::write(dir.join("notes.txt"), b"not a report").unwrap();
         fs::write(dir.join("old.zip"), b"skip me").unwrap();
 
-        let err = export_reports_bundle(&dir).unwrap_err();
+        let err = export_reports_bundle(&dir, None).unwrap_err();
         assert!(err.contains("No report files found"));
 
         let missing = dir.join("does-not-exist");
-        assert!(export_reports_bundle(&missing).is_err());
+        assert!(export_reports_bundle(&missing, None).is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -787,15 +844,142 @@ mod tests {
         let linked = std::os::windows::fs::symlink_file(&secret, &link).is_ok();
 
         if linked {
-            let res = export_reports_bundle_at(&dir, "20261219-233701").unwrap();
+            let res = export_reports_bundle_at(&dir, "20261219-233701", None).unwrap();
             assert_eq!(res.included_files, vec!["hardware-report.md".to_owned()]);
             assert!(!res
                 .included_files
                 .iter()
                 .any(|f| f == "layerbench-escape.json"));
+
+            let sel_err = export_reports_bundle_at(
+                &dir,
+                "20261219-233702",
+                Some(&["layerbench-escape.json".to_owned()]),
+            )
+            .unwrap_err();
+            assert!(sel_err.contains("regular file") || sel_err.contains("escapes"));
         }
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn exports_only_selected_files_and_rejects_empty_or_traversal_selections() {
+        let dir = temp_dir("bundle_selected");
+        fs::write(dir.join("hardware-report.md"), b"# Hardware\n").unwrap();
+        fs::write(
+            dir.join("layerbench-heavy-4k.json"),
+            b"{\"overall_pass\":true}",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("layerbench-extreme-4k.json"),
+            b"{\"overall_pass\":false}",
+        )
+        .unwrap();
+        fs::write(dir.join("previous.zip"), b"skip zip").unwrap();
+
+        let picked = vec![
+            "layerbench-heavy-4k.json".to_owned(),
+            "hardware-report.md".to_owned(),
+            "hardware-report.md".to_owned(),
+            "previous.zip".to_owned(),
+        ];
+        let res = export_reports_bundle_at(&dir, "20261220-003500", Some(&picked))
+            .expect("selected bundle succeeds");
+        assert_eq!(
+            res.included_files,
+            vec![
+                "hardware-report.md".to_owned(),
+                "layerbench-heavy-4k.json".to_owned(),
+            ]
+        );
+        assert_eq!(res.file_count, 2);
+
+        let zip_file = File::open(dir.join(&res.file_name)).unwrap();
+        let mut archive = zip::ZipArchive::new(zip_file).unwrap();
+        assert_eq!(archive.len(), 2);
+        assert_eq!(archive.by_index(0).unwrap().name(), "hardware-report.md");
+        drop(archive);
+
+        let empty_err = export_reports_bundle_at(&dir, "20261220-003501", Some(&[])).unwrap_err();
+        assert!(empty_err.contains("Select at least one"));
+
+        let zip_only_err =
+            export_reports_bundle_at(&dir, "20261220-003502", Some(&["previous.zip".to_owned()]))
+                .unwrap_err();
+        assert!(zip_only_err.contains("non-zip"));
+
+        for bad in ["../secret.txt", "sub/file.json", "C:\\Windows\\win.ini"] {
+            let err = export_reports_bundle_at(&dir, "20261220-003503", Some(&[bad.to_owned()]))
+                .unwrap_err();
+            assert!(
+                err.contains("invalid report filename"),
+                "expected traversal rejection for `{bad}`, got `{err}`"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preset_benchmark_runs_publish_separate_files_and_parse_pass_fail_status() {
+        use crate::runner::BenchmarkPreset;
+
+        let dir = temp_dir("preset_reports");
+        let busy = Arc::default();
+
+        for (preset, pass) in [
+            (BenchmarkPreset::Standard, true),
+            (BenchmarkPreset::Heavy, true),
+            (BenchmarkPreset::Extreme, false),
+        ] {
+            let run = BenchmarkRun::begin_with_preset(&busy, &dir, preset).unwrap();
+            let json = if pass {
+                r#"{"overall_pass":true}"#.to_owned()
+            } else {
+                serde_json::json!({
+                    "overall_pass": false,
+                    "suites": [{"checks": [
+                        {"passed": false, "id": "vram_budget", "metric": "overflow"}
+                    ]}]
+                })
+                .to_string()
+            };
+            fs::write(run.working_dir().join(preset.report_file()), json).unwrap();
+            fs::write(run.working_dir().join(preset.screenshot_file()), b"png").unwrap();
+
+            let mut done = crate::runner::RunDoneEvent {
+                exit_code: Some(if pass { 0 } else { 1 }),
+                error: None,
+                duration_ms: 100,
+            };
+            assert_eq!(run.finish(&mut done).as_deref(), Some(preset.report_file()));
+        }
+
+        let reports = list_reports(&dir).unwrap();
+        let status_of = |name: &str| {
+            reports
+                .iter()
+                .find(|r| r.file_name == name)
+                .unwrap()
+                .status_label
+                .as_str()
+        };
+        assert_eq!(status_of("layerbench-report.json"), "Passed");
+        assert_eq!(status_of("layerbench-heavy-4k.json"), "Passed");
+        assert_eq!(status_of("layerbench-extreme-4k.json"), "Warning");
+        assert!(dir.join("layerbench_frame.png").is_file());
+        assert!(dir.join("layerbench_heavy_4k.png").is_file());
+        assert!(dir.join("layerbench_extreme_4k.png").is_file());
+
+        let extreme = reports
+            .iter()
+            .find(|r| r.file_name == "layerbench-extreme-4k.json")
+            .unwrap();
+        assert!(extreme.preview_text.contains("vram_budget: overflow"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

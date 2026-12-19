@@ -13,8 +13,13 @@ import { bindReportsEvents, renderReportsPage } from "./pages/reports";
 import { bindRunEvents, renderRunPage } from "./pages/run";
 import { bindSettingsEvents, renderSettingsPage } from "./pages/settings";
 import { bindTestsEvents, renderTestsPage } from "./pages/tests";
-import { store } from "./state";
-import type { BenchmarkPreset, NavTab, ThemePreference } from "./types";
+import { store, syncReportSelection } from "./state";
+import {
+  getBenchmarkPresetMeta,
+  type BenchmarkPreset,
+  type NavTab,
+  type ThemePreference,
+} from "./types";
 
 function applyThemeAttribute(theme: ThemePreference): void {
   const isDark = resolveDarkMode(theme);
@@ -124,6 +129,7 @@ async function bootstrap(): Promise<void> {
   const simTestParam = !isTauri() ? params.get("sim_test") : null;
   const presetParam = !isTauri() ? params.get("preset") : null;
   const simBundleParam = !isTauri() ? params.get("sim_bundle") : null;
+  const unselectParam = !isTauri() ? params.get("unselect") : null;
 
   const validTabs: NavTab[] = ["tests", "run", "plugins", "reports", "settings"];
   if (tabParam && validTabs.includes(tabParam as NavTab)) {
@@ -216,19 +222,28 @@ async function bootstrap(): Promise<void> {
 
   if (simBundleParam === "1") {
     store.mutate((draft) => {
+      const excluded = new Set(
+        unselectParam
+          ? unselectParam
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : []
+      );
+      const includedFiles = [
+        "compat-report.txt",
+        "gpu-soak.json",
+        "hardware-report.md",
+        "layerbench-report.json",
+        "layerbench_frame.png",
+      ].filter((name) => !excluded.has(name));
       draft.lastBundle = {
         fileName: "anotherlayer-reports-20261219-233700.zip",
         fullPath: "reports/anotherlayer-reports-20261219-233700.zip",
-        fileCount: 5,
+        fileCount: includedFiles.length,
         sizeBytes: 1_940_000,
         sizeLabel: "1.9 MB",
-        includedFiles: [
-          "compat-report.txt",
-          "gpu-soak.json",
-          "hardware-report.md",
-          "layerbench-report.json",
-          "layerbench_frame.png",
-        ],
+        includedFiles,
       };
     });
   }
@@ -258,27 +273,20 @@ async function bootstrap(): Promise<void> {
               lastReportFile: null,
             }
           : simTestParam === "bench_done"
-            ? {
-                phase: "done",
-                kind: "benchmark",
-                preset: draft.benchmarkPreset,
-                progress: 102,
-                total: 102,
-                summaryTitle:
-                  draft.benchmarkPreset === "heavy"
-                    ? "Benchmark completed (Heavy 4K)"
-                    : draft.benchmarkPreset === "extreme"
-                      ? "Benchmark completed (Extreme 4K)"
-                      : "Benchmark completed (Standard)",
-                summaryDetail:
-                  draft.benchmarkPreset === "heavy"
-                    ? "Heavy 4K preset finished. Saved layerbench-report.json and layerbench_frame.png in reports/."
-                    : draft.benchmarkPreset === "extreme"
-                      ? "Extreme 4K preset finished. Saved layerbench-report.json and layerbench_frame.png in reports/."
-                      : "Standard preset finished. Saved layerbench-report.json and layerbench_frame.png in reports/.",
-                logs: [],
-                lastReportFile: "layerbench-report.json",
-              }
+            ? (() => {
+                const presetMeta = getBenchmarkPresetMeta(draft.benchmarkPreset);
+                return {
+                  phase: "done" as const,
+                  kind: "benchmark" as const,
+                  preset: draft.benchmarkPreset,
+                  progress: 102,
+                  total: 102,
+                  summaryTitle: `Benchmark completed (${presetMeta.label})`,
+                  summaryDetail: `${presetMeta.label} preset finished. Saved ${presetMeta.reportFile} and ${presetMeta.screenshotFile} in reports/.`,
+                  logs: [],
+                  lastReportFile: presetMeta.reportFile,
+                };
+              })()
             : {
                 phase: "done",
                 kind: "quick",
@@ -327,7 +335,20 @@ async function bootstrap(): Promise<void> {
         };
       }
       draft.plugins = plugins;
+      const synced = syncReportSelection(
+        draft.reports,
+        reports,
+        draft.selectedReportFiles,
+        draft.reportSelectionInitialized
+      );
+      if (unselectParam) {
+        for (const name of unselectParam.split(",").map((s) => s.trim()).filter(Boolean)) {
+          synced.selectedReportFiles.delete(name);
+        }
+      }
       draft.reports = reports;
+      draft.selectedReportFiles = synced.selectedReportFiles;
+      draft.reportSelectionInitialized = synced.reportSelectionInitialized;
       if (profiles.length > 0) {
         draft.profiles = profiles;
         draft.selectedProfileId = profiles[0].id;

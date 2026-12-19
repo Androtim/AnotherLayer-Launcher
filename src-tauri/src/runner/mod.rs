@@ -203,14 +203,32 @@ impl BenchmarkPreset {
     }
 
     #[must_use]
+    pub const fn report_file(self) -> &'static str {
+        match self {
+            Self::Standard => "layerbench-report.json",
+            Self::Heavy => "layerbench-heavy-4k.json",
+            Self::Extreme => "layerbench-extreme-4k.json",
+        }
+    }
+
+    #[must_use]
+    pub const fn screenshot_file(self) -> &'static str {
+        match self {
+            Self::Standard => "layerbench_frame.png",
+            Self::Heavy => "layerbench_heavy_4k.png",
+            Self::Extreme => "layerbench_extreme_4k.png",
+        }
+    }
+
+    #[must_use]
     pub const fn guest_args(self) -> &'static str {
         match self {
             Self::Standard => BENCHMARK_ARGS,
             Self::Heavy => {
-                "--heavy --res 4k --auto --out layerbench-report.json --screenshot layerbench_frame.png"
+                "--heavy --res 4k --auto --out layerbench-heavy-4k.json --screenshot layerbench_heavy_4k.png"
             }
             Self::Extreme => {
-                "--preset extreme --res 4k --auto --out layerbench-report.json --screenshot layerbench_frame.png"
+                "--preset extreme --res 4k --auto --out layerbench-extreme-4k.json --screenshot layerbench_extreme_4k.png"
             }
         }
     }
@@ -323,11 +341,11 @@ pub fn format_test_finished_summary_with_preset(
         ),
         "benchmark" => {
             let label = preset.label();
+            let report = preset.report_file();
+            let screenshot = preset.screenshot_file();
             (
                 format!("Benchmark completed ({label})"),
-                format!(
-                    "{label} preset finished. Saved layerbench-report.json and layerbench_frame.png in {location}."
-                ),
+                format!("{label} preset finished. Saved {report} and {screenshot} in {location}."),
             )
         }
         "soak" => (
@@ -859,6 +877,8 @@ mod tests {
             format_test_finished_summary_with_preset("benchmark", BenchmarkPreset::Heavy, "out/");
         assert_eq!(h_title, "Benchmark completed (Heavy 4K)");
         assert!(h_detail.contains("Heavy 4K preset finished"));
+        assert!(h_detail.contains("layerbench-heavy-4k.json"));
+        assert!(h_detail.contains("layerbench_heavy_4k.png"));
         assert!(h_detail.contains("out/"));
 
         let (e_title, e_detail) = format_test_finished_summary_with_preset(
@@ -868,6 +888,8 @@ mod tests {
         );
         assert_eq!(e_title, "Benchmark completed (Extreme 4K)");
         assert!(e_detail.contains("Extreme 4K preset finished"));
+        assert!(e_detail.contains("layerbench-extreme-4k.json"));
+        assert!(e_detail.contains("layerbench_extreme_4k.png"));
 
         let (s_title, s_detail) = format_test_finished_summary("soak", "");
         assert_eq!(s_title, "Memory Soak completed");
@@ -904,16 +926,41 @@ mod tests {
         assert!(BenchmarkPreset::from_opt_str(Some("invalid-preset")).is_err());
 
         assert_eq!(
+            BenchmarkPreset::Standard.report_file(),
+            "layerbench-report.json"
+        );
+        assert_eq!(
+            BenchmarkPreset::Standard.screenshot_file(),
+            "layerbench_frame.png"
+        );
+        assert_eq!(
+            BenchmarkPreset::Heavy.report_file(),
+            "layerbench-heavy-4k.json"
+        );
+        assert_eq!(
+            BenchmarkPreset::Heavy.screenshot_file(),
+            "layerbench_heavy_4k.png"
+        );
+        assert_eq!(
+            BenchmarkPreset::Extreme.report_file(),
+            "layerbench-extreme-4k.json"
+        );
+        assert_eq!(
+            BenchmarkPreset::Extreme.screenshot_file(),
+            "layerbench_extreme_4k.png"
+        );
+
+        assert_eq!(
             BenchmarkPreset::Standard.guest_args(),
             "--auto --out layerbench-report.json --screenshot layerbench_frame.png"
         );
         assert_eq!(
             BenchmarkPreset::Heavy.guest_args(),
-            "--heavy --res 4k --auto --out layerbench-report.json --screenshot layerbench_frame.png"
+            "--heavy --res 4k --auto --out layerbench-heavy-4k.json --screenshot layerbench_heavy_4k.png"
         );
         assert_eq!(
             BenchmarkPreset::Extreme.guest_args(),
-            "--preset extreme --res 4k --auto --out layerbench-report.json --screenshot layerbench_frame.png"
+            "--preset extreme --res 4k --auto --out layerbench-extreme-4k.json --screenshot layerbench_extreme_4k.png"
         );
 
         let root = std::path::absolute(std::env::temp_dir())

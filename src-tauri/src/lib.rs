@@ -250,7 +250,9 @@ mod desktop_app {
             let reports_dir = Path::new(&cfg.reports_dir);
             let start = || {
                 let benchmark = (kind == "benchmark")
-                    .then(|| reports::BenchmarkRun::begin(&busy, reports_dir))
+                    .then(|| {
+                        reports::BenchmarkRun::begin_with_preset(&busy, reports_dir, bench_preset)
+                    })
                     .transpose()?;
                 let al_run =
                     runner::resolve_al_run_path(detected.al_run_path.as_deref(), &cfg.al_run_path)?;
@@ -541,9 +543,10 @@ mod desktop_app {
     #[tauri::command]
     fn export_reports_bundle(
         state: State<'_, LauncherState>,
+        selected_files: Option<Vec<String>>,
     ) -> Result<ExportBundleResult, String> {
         let cfg = current_settings(&state);
-        reports::export_reports_bundle(PathBuf::from(&cfg.reports_dir).as_path())
+        reports::export_reports_bundle(PathBuf::from(&cfg.reports_dir).as_path(), selected_files)
     }
 
     #[tauri::command]

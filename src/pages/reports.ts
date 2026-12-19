@@ -1,18 +1,38 @@
 import { api, REPO_URLS } from "../api";
 import {
-  hasBundleableReports,
   renderBundleFeedback,
   runExportReportsBundle,
 } from "../components/bundle";
 import { openModal } from "../components/modal";
 import { iconSvg } from "../icons";
-import { store } from "../state";
+import { isSelectableReportFile, store, syncReportSelection } from "../state";
 import { esc } from "../utils/html";
 import { formatCoreBadge } from "../utils/version";
 
+function getSelectableReports() {
+  return store.get().reports.filter((r) => isSelectableReportFile(r.fileName));
+}
+
+function getSelectedSelectableNames(): string[] {
+  const { selectedReportFiles } = store.get();
+  return getSelectableReports()
+    .map((r) => r.fileName)
+    .filter((name) => selectedReportFiles.has(name));
+}
+
 export function renderReportsPage(): string {
   const { reports, catalog, bundleBusy } = store.get();
-  const canBundle = hasBundleableReports() && !bundleBusy;
+  const selectable = getSelectableReports();
+  const selectedNames = getSelectedSelectableNames();
+  const selectableCount = selectable.length;
+  const selectedCount = selectedNames.length;
+  const allSelected = selectableCount > 0 && selectedCount === selectableCount;
+  const canBundle = selectedCount > 0 && !bundleBusy;
+  const bundleLabel = bundleBusy ? "Saving..." : `Save .zip (${selectedCount})`;
+  const bundleTitle =
+    selectedCount === 0
+      ? "Select at least one report to export"
+      : `Export ${selectedCount} selected report${selectedCount === 1 ? "" : "s"} as a .zip bundle`;
   const bundleFeedback = renderBundleFeedback();
 
   return `
@@ -23,9 +43,15 @@ export function renderReportsPage(): string {
           <span class="eyebrow">${esc(formatCoreBadge(catalog))}</span>
         </div>
         <div class="page-header-actions">
-          <button type="button" class="btn-primary" data-action="export-reports-bundle" ${canBundle ? "" : "disabled"}>
+          <button
+            type="button"
+            class="btn-primary"
+            data-action="export-reports-bundle"
+            title="${esc(bundleTitle)}"
+            ${canBundle ? "" : "disabled"}
+          >
             ${iconSvg("archive")}
-            <span>${bundleBusy ? "Saving..." : "Save .zip bundle"}</span>
+            <span>${esc(bundleLabel)}</span>
           </button>
           <button type="button" data-action="open-reports-folder">
             ${iconSvg("folder")}
@@ -40,10 +66,35 @@ export function renderReportsPage(): string {
 
       ${bundleFeedback}
 
-      <h2 class="section-title" style="margin-top: 8px;">reports/</h2>
+      <div class="flex between reports-toolbar">
+        <div class="flex" style="gap: 10px;">
+          <h2 class="section-title" style="margin: 0;">reports/</h2>
+          ${
+            selectableCount > 0
+              ? `<small class="reports-selection-meta">${selectedCount} of ${selectableCount} selected</small>`
+              : ""
+          }
+        </div>
+        ${
+          selectedCount > 0
+            ? `<button type="button" class="btn-sm btn-danger" data-action="delete-selected-reports">Delete selected (${selectedCount})</button>`
+            : ""
+        }
+      </div>
 
       <div class="panel">
         <div class="report-row report-header">
+          <div class="report-check-cell">
+            <input
+              type="checkbox"
+              id="select-all-reports"
+              data-action="toggle-all-reports"
+              aria-label="Select all reports"
+              title="${allSelected ? "Deselect all reports" : "Select all reports"}"
+              ${allSelected ? "checked" : ""}
+              ${selectableCount === 0 ? "disabled" : ""}
+            />
+          </div>
           <span>File</span>
           <span>Saved</span>
           <span class="col-hide-sm">Size</span>
@@ -59,8 +110,22 @@ export function renderReportsPage(): string {
                     r.statusLabel === "Passed" || r.statusLabel === "Saved"
                       ? "badge-ok"
                       : "badge-warn";
+                  const canSelect = isSelectableReportFile(r.fileName);
+                  const isChecked = canSelect && selectedNames.includes(r.fileName);
                   return `
                   <div class="report-row">
+                    <div class="report-check-cell">
+                      ${
+                        canSelect
+                          ? `<input
+                              type="checkbox"
+                              data-select-report="${esc(r.fileName)}"
+                              aria-label="Select ${esc(r.fileName)}"
+                              ${isChecked ? "checked" : ""}
+                            />`
+                          : `<span class="report-check-spacer" aria-hidden="true"></span>`
+                      }
+                    </div>
                     <div class="flex" style="min-width: 0;">
                       ${iconSvg("reports")}
                       <span class="mono-file" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${esc(r.fileName)}</span>
@@ -95,8 +160,72 @@ export function renderReportsPage(): string {
 }
 
 export function bindReportsEvents(root: HTMLElement): void {
+  const selectAllEl = root.querySelector<HTMLInputElement>('[data-action="toggle-all-reports"]');
+  if (selectAllEl) {
+    const selectableCount = getSelectableReports().length;
+    const selectedCount = getSelectedSelectableNames().length;
+    selectAllEl.indeterminate = selectedCount > 0 && selectedCount < selectableCount;
+    selectAllEl.addEventListener("change", () => {
+      const next = new Set<string>();
+      if (selectAllEl.checked) {
+        for (const r of getSelectableReports()) {
+          next.add(r.fileName);
+        }
+      }
+      store.update({
+        selectedReportFiles: next,
+        reportSelectionInitialized: true,
+      });
+    });
+  }
+
+  root.querySelectorAll<HTMLInputElement>("[data-select-report]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const fileName = cb.dataset.selectReport!;
+      const next = new Set(store.get().selectedReportFiles);
+      if (cb.checked) {
+        next.add(fileName);
+      } else {
+        next.delete(fileName);
+      }
+      store.update({
+        selectedReportFiles: next,
+        reportSelectionInitialized: true,
+      });
+    });
+  });
+
   root.querySelector('[data-action="export-reports-bundle"]')?.addEventListener("click", () => {
-    void runExportReportsBundle();
+    const chosen = getSelectedSelectableNames();
+    if (chosen.length === 0) return;
+    void runExportReportsBundle(chosen);
+  });
+
+  root.querySelector('[data-action="delete-selected-reports"]')?.addEventListener("click", () => {
+    const chosen = getSelectedSelectableNames();
+    if (chosen.length === 0) return;
+    const unit = chosen.length === 1 ? "file" : "files";
+    openModal({
+      title: `Delete ${chosen.length} selected ${unit}?`,
+      body: `The following ${unit} will be removed from reports/:\n${chosen.join("\n")}`,
+      confirmLabel: "Delete",
+      onConfirm: async () => {
+        for (const fileName of chosen) {
+          await api.deleteReport(fileName);
+        }
+        const removeSet = new Set(chosen);
+        const prev = store.get();
+        const reports = prev.reports.filter((r) => !removeSet.has(r.fileName));
+        const synced = syncReportSelection(
+          prev.reports,
+          reports,
+          prev.selectedReportFiles,
+          prev.reportSelectionInitialized
+        );
+        store.update({ reports, ...synced });
+        store.showToast(`Deleted ${chosen.length} ${unit}`);
+      },
+    });
   });
 
   root.querySelector('[data-action="open-reports-folder"]')?.addEventListener("click", async () => {
@@ -136,8 +265,15 @@ export function bindReportsEvents(root: HTMLElement): void {
         confirmLabel: "Delete",
         onConfirm: async () => {
           await api.deleteReport(fileName);
-          const reports = store.get().reports.filter((r) => r.fileName !== fileName);
-          store.update({ reports });
+          const prev = store.get();
+          const reports = prev.reports.filter((r) => r.fileName !== fileName);
+          const synced = syncReportSelection(
+            prev.reports,
+            reports,
+            prev.selectedReportFiles,
+            prev.reportSelectionInitialized
+          );
+          store.update({ reports, ...synced });
           store.showToast(`Deleted ${fileName}`);
         },
       });

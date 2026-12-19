@@ -489,10 +489,20 @@ input[role="switch"]:checked::before {
 
 .test-file {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 7px;
   color: var(--ink-muted);
-  font-size: 13.5px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.test-file svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.test-file .mono-file {
+  overflow-wrap: anywhere;
 }
 
 .test-card .test-action-col,
@@ -858,12 +868,36 @@ progress {
 }
 
 /* Reports */
+.reports-toolbar {
+  margin: 8px 0 10px;
+  min-height: 31px;
+  gap: 12px;
+}
+
+.reports-selection-meta {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
 .report-row {
   display: grid;
-  grid-template-columns: minmax(180px, 1.9fr) 1fr 0.65fr 0.8fr 140px;
+  grid-template-columns: 28px minmax(180px, 1.9fr) 1fr 0.65fr 0.8fr 140px;
   align-items: center;
   gap: 10px;
   padding: 10px 16px;
+}
+
+.report-check-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.report-check-spacer {
+  display: block;
+  width: 17px;
+  height: 17px;
 }
 
 .report-row > :last-child {
@@ -958,7 +992,7 @@ dialog.modal-box p {
     grid-row: 3;
   }
   .report-row {
-    grid-template-columns: 1.5fr 1fr auto;
+    grid-template-columns: 24px 1.5fr 1fr auto;
   }
   .report-row .col-hide-sm {
     display: none;

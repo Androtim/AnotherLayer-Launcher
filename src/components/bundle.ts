@@ -1,6 +1,6 @@
 import { api } from "../api";
 import { iconSvg } from "../icons";
-import { store } from "../state";
+import { isSelectableReportFile, store, syncReportSelection } from "../state";
 import { esc } from "../utils/html";
 
 export function formatBundleConfirmation(fileName: string, fileCount: number, sizeLabel: string): string {
@@ -30,20 +30,28 @@ export function renderBundleFeedback(): string {
 }
 
 export function hasBundleableReports(): boolean {
-  return store.get().reports.some((r) => !r.fileName.toLowerCase().endsWith(".zip"));
+  return store.get().reports.some((r) => isSelectableReportFile(r.fileName));
 }
 
-export async function runExportReportsBundle(): Promise<void> {
+export async function runExportReportsBundle(selectedFiles?: string[]): Promise<void> {
   if (store.get().bundleBusy) return;
   store.update({ bundleBusy: true, bundleError: null });
   try {
-    const result = await api.exportReportsBundle();
+    const result = await api.exportReportsBundle(selectedFiles);
     const reports = await api.listReports();
+    const prev = store.get();
+    const synced = syncReportSelection(
+      prev.reports,
+      reports,
+      prev.selectedReportFiles,
+      prev.reportSelectionInitialized
+    );
     store.update({
       bundleBusy: false,
       lastBundle: result,
       bundleError: null,
       reports,
+      ...synced,
     });
     const unit = result.fileCount === 1 ? "file" : "files";
     store.showToast(`Saved ${result.fileName} (${result.fileCount} ${unit})`);

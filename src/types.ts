@@ -13,6 +13,8 @@ export interface BenchmarkPresetMeta {
   detail: string;
   badge: string;
   buttonLabel: string;
+  reportFile: string;
+  screenshotFile: string;
 }
 
 export const BENCHMARK_PRESETS: readonly BenchmarkPresetMeta[] = [
@@ -23,6 +25,8 @@ export const BENCHMARK_PRESETS: readonly BenchmarkPresetMeta[] = [
     detail: "102 checks, ~20s",
     badge: "102 checks",
     buttonLabel: "Run Standard (102 checks)",
+    reportFile: "layerbench-report.json",
+    screenshotFile: "layerbench_frame.png",
   },
   {
     id: "heavy",
@@ -31,6 +35,8 @@ export const BENCHMARK_PRESETS: readonly BenchmarkPresetMeta[] = [
     detail: "Full RT, ~45s",
     badge: "~45s",
     buttonLabel: "Run Heavy 4K",
+    reportFile: "layerbench-heavy-4k.json",
+    screenshotFile: "layerbench_heavy_4k.png",
   },
   {
     id: "extreme",
@@ -39,6 +45,8 @@ export const BENCHMARK_PRESETS: readonly BenchmarkPresetMeta[] = [
     detail: "85% VRAM + RT, ~60s",
     badge: "~60s",
     buttonLabel: "Run Extreme 4K",
+    reportFile: "layerbench-extreme-4k.json",
+    screenshotFile: "layerbench_extreme_4k.png",
   },
 ] as const;
 

@@ -37,6 +37,8 @@ export interface AppState {
   pluginSearchQuery: string;
   pluginFindError: string | null;
   reports: ReportEntry[];
+  selectedReportFiles: Set<string>;
+  reportSelectionInitialized: boolean;
   lastBundle: ExportBundleResult | null;
   bundleBusy: boolean;
   bundleError: string | null;
@@ -204,6 +206,8 @@ export const INITIAL_STATE: AppState = {
   pluginSearchQuery: "",
   pluginFindError: null,
   reports: [],
+  selectedReportFiles: new Set<string>(),
+  reportSelectionInitialized: false,
   lastBundle: null,
   bundleBusy: false,
   bundleError: null,
@@ -267,6 +271,40 @@ class Store {
       listener();
     }
   }
+}
+
+export function isSelectableReportFile(fileName: string): boolean {
+  return !fileName.toLowerCase().endsWith(".zip");
+}
+
+export function syncReportSelection(
+  prevReports: ReportEntry[],
+  nextReports: ReportEntry[],
+  prevSelected: Set<string>,
+  initialized: boolean
+): { selectedReportFiles: Set<string>; reportSelectionInitialized: boolean } {
+  const selectable = nextReports
+    .map((r) => r.fileName)
+    .filter(isSelectableReportFile);
+
+  if (!initialized) {
+    return {
+      selectedReportFiles: new Set(selectable),
+      reportSelectionInitialized: nextReports.length > 0,
+    };
+  }
+
+  const prevNames = new Set(prevReports.map((r) => r.fileName));
+  const nextSelected = new Set<string>();
+  for (const name of selectable) {
+    if (prevSelected.has(name) || !prevNames.has(name)) {
+      nextSelected.add(name);
+    }
+  }
+  return {
+    selectedReportFiles: nextSelected,
+    reportSelectionInitialized: true,
+  };
 }
 
 export const store = new Store();

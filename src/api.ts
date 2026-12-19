@@ -624,7 +624,7 @@ export const api = {
         kind === "quick"
           ? "hardware-report.md"
           : kind === "benchmark"
-            ? "layerbench-report.json"
+            ? presetMeta.reportFile
             : "gpu-soak.json";
       const title =
         kind === "quick"
@@ -636,7 +636,7 @@ export const api = {
         kind === "quick"
           ? `All checks passed. Saved hardware-report.md and any capture files in reports/ (${now}).`
           : kind === "benchmark"
-            ? `${presetMeta.label} preset finished. Saved layerbench-report.json and layerbench_frame.png in reports/ (${now}).`
+            ? `${presetMeta.label} preset finished. Saved ${presetMeta.reportFile} and ${presetMeta.screenshotFile} in reports/ (${now}).`
             : `Saved gpu-soak.json in reports/ (${now}).`;
       handlers.onFinished(true, title, detail, reportFile);
     }, 90);
@@ -843,15 +843,37 @@ export const api = {
     demoReportsState = demoReportsState.filter((r) => r.fileName !== fileName);
   },
 
-  async exportReportsBundle(): Promise<ExportBundleResult> {
+  async exportReportsBundle(selectedFiles?: string[]): Promise<ExportBundleResult> {
     if (isTauri()) {
-      return invoke<ExportBundleResult>("export_reports_bundle");
+      return invoke<ExportBundleResult>("export_reports_bundle", {
+        selectedFiles: selectedFiles ?? null,
+      });
     }
-    const bundleable = demoReportsState.filter((r) => !r.fileName.toLowerCase().endsWith(".zip"));
-    if (bundleable.length === 0) {
-      throw new Error(
-        "No report files found in reports/ to bundle yet. Run Quick Check or Benchmark first."
-      );
+    let bundleable: ReportEntry[];
+    if (selectedFiles !== undefined) {
+      if (selectedFiles.length === 0) {
+        throw new Error("Select at least one report file to export.");
+      }
+      const chosen = new Set<string>();
+      for (const name of selectedFiles) {
+        if (!name || name === "." || name === ".." || name.includes("..") || /[\\/:]/.test(name)) {
+          throw new Error(`invalid report filename \`${name}\``);
+        }
+        if (!name.toLowerCase().endsWith(".zip")) {
+          chosen.add(name);
+        }
+      }
+      bundleable = demoReportsState.filter((r) => chosen.has(r.fileName));
+      if (bundleable.length === 0) {
+        throw new Error("Select at least one non-zip report file to export.");
+      }
+    } else {
+      bundleable = demoReportsState.filter((r) => !r.fileName.toLowerCase().endsWith(".zip"));
+      if (bundleable.length === 0) {
+        throw new Error(
+          "No report files found in reports/ to bundle yet. Run Quick Check or Benchmark first."
+        );
+      }
     }
     const fileName = "anotherlayer-reports-20261219-233700.zip";
     const result: ExportBundleResult = {

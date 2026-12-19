@@ -12,7 +12,7 @@ import {
 } from "../components/install";
 import { openModal } from "../components/modal";
 import { iconSvg } from "../icons";
-import { store } from "../state";
+import { store, syncReportSelection } from "../state";
 import {
   BENCHMARK_PRESETS,
   getBenchmarkPresetMeta,
@@ -331,7 +331,7 @@ export function renderTestsPage(): string {
           ${presetPicker}
           <div class="test-file">
             ${iconSvg("reports")}
-            <span class="mono-file">layerbench-report.json + screenshot</span>
+            <span class="mono-file">${esc(presetMeta.reportFile)} + ${esc(presetMeta.screenshotFile)}</span>
           </div>
           ${benchAction}
         </article>
@@ -511,7 +511,14 @@ async function startHardwareTest(kind: TestKind): Promise<void> {
           },
         });
         const reports = await api.listReports();
-        store.update({ reports });
+        const cur = store.get();
+        const synced = syncReportSelection(
+          cur.reports,
+          reports,
+          cur.selectedReportFiles,
+          cur.reportSelectionInitialized
+        );
+        store.update({ reports, ...synced });
       },
     },
     benchmarkPreset

@@ -28,6 +28,12 @@ Standalone Tauri v2 desktop companion for [AnotherLayer](https://github.com/Andr
 2. Click **Install Latest AnotherLayer** on the **Tests** screen (or **Settings -> Core tools & paths**) to download the latest `al-run` release with SHA-256 verification. You can also install **LayerBench** in one click or click **Locate...** to point at an existing file.
 3. Click **Quick Check** to run your first hardware report.
 
+### Find reports after an upgrade
+
+The default `reports` folder now lives in the launcher's local app data directory. This also applies if your saved settings still use `reports`. Click **Reports → Open folder** to see the current location.
+
+The launcher leaves older files in the original `reports` folder. To view them in the launcher, enter that folder's full path in **Settings → reports/ folder**. Future benchmarks will also save their results there. To switch back to local app data, enter `reports`.
+
 ## Project Layout
 
 - `src/`: Vite + TypeScript frontend (`pages/`, `components/`, `styles/`, `state.ts`, `api.ts`).

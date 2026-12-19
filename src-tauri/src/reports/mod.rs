@@ -7,23 +7,33 @@ use std::time::SystemTime;
 
 pub const BENCHMARK_REPORT: &str = "layerbench-report.json";
 
-// Failed checks can also produce a report. A launch error can leave an old one.
-fn benchmark_modified(reports_dir: &Path) -> Option<SystemTime> {
-    let path = ensure_report_file_contained(reports_dir, BENCHMARK_REPORT).ok()?;
-    fs::metadata(path).ok()?.modified().ok()
+const BENCHMARK_SCREENSHOT: &str = "layerbench_frame.png";
+
+#[derive(Deserialize)]
+struct BenchmarkSummary {
+    overall_pass: bool,
 }
 
-// Both launch buttons write the same JSON and PNG. Keep the reservation
-// through the final report read, including when a process is cancelled.
+// Build 3 can leave trailing bytes when the guest rewrites a longer file.
+// Give each run an empty directory on the same filesystem as its destination.
 pub struct BenchmarkRun {
     busy: Arc<AtomicBool>,
     dir: PathBuf,
-    previous: Option<SystemTime>,
+    staging: PathBuf,
 }
 
 impl BenchmarkRun {
     pub fn begin(busy: &Arc<AtomicBool>, dir: &Path) -> Result<Self, String> {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let staging = dir.join(format!(".layerbench-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(dir)
+            .and_then(|_| fs::create_dir(&staging))
+            .map_err(|e| format!("Cannot prepare the reports folder {}: {e}", dir.display()))?;
         if busy.swap(true, Ordering::AcqRel) {
+            let _ = fs::remove_dir(&staging);
             return Err(
                 "LayerBench is already running. Wait for it to finish or stop it first.".into(),
             );
@@ -31,22 +41,53 @@ impl BenchmarkRun {
         Ok(Self {
             busy: Arc::clone(busy),
             dir: dir.to_owned(),
-            previous: benchmark_modified(dir),
+            staging,
         })
     }
 
+    pub fn working_dir(&self) -> &Path {
+        &self.staging
+    }
+
+    fn publish(&self) -> Result<BenchmarkSummary, String> {
+        let report =
+            ensure_report_file_contained(&self.staging, BENCHMARK_REPORT).map_err(|_| {
+                "LayerBench did not write a new report. See the run log for details.".to_owned()
+            })?;
+        let data =
+            fs::read(&report).map_err(|e| format!("Cannot read the LayerBench report: {e}"))?;
+        let summary = serde_json::from_slice::<BenchmarkSummary>(&data)
+            .map_err(|e| format!("LayerBench wrote an invalid report: {e}"))?;
+        let image = ensure_report_file_contained(&self.staging, BENCHMARK_SCREENSHOT)?;
+        fs::rename(image, self.dir.join(BENCHMARK_SCREENSHOT))
+            .map_err(|e| format!("Cannot save the LayerBench screenshot: {e}"))?;
+        fs::rename(report, self.dir.join(BENCHMARK_REPORT))
+            .map_err(|e| format!("Cannot save the LayerBench report: {e}"))?;
+        Ok(summary)
+    }
+
     pub fn finish(self, done: &mut crate::runner::RunDoneEvent) -> Option<String> {
-        let fresh = benchmark_modified(&self.dir).is_some_and(|time| Some(time) != self.previous);
-        if !fresh && done.exit_code == Some(0) && done.error.is_none() {
-            done.error =
-                Some("LayerBench did not write a new report. See the run log for details.".into());
+        match self.publish() {
+            Ok(summary) => {
+                if !summary.overall_pass && done.error.is_none() {
+                    done.error =
+                        Some("LayerBench reported failed checks. See Reports for details.".into());
+                }
+                Some(BENCHMARK_REPORT.to_owned())
+            }
+            Err(err) => {
+                if done.error.is_none() {
+                    done.error = Some(err);
+                }
+                None
+            }
         }
-        fresh.then(|| BENCHMARK_REPORT.to_owned())
     }
 }
 
 impl Drop for BenchmarkRun {
     fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.staging);
         self.busy.store(false, Ordering::Release);
     }
 }
@@ -123,11 +164,12 @@ pub fn list_reports(reports_dir: &Path) -> Result<Vec<ReportEntry>, String> {
         } else {
             let text = fs::read_to_string(&contained).unwrap_or_default();
             let preview: String = text.chars().take(2400).collect();
-            let status = if text.to_ascii_lowercase().contains("fail") {
-                "Warning"
+            let warning = if name == BENCHMARK_REPORT {
+                !serde_json::from_str::<BenchmarkSummary>(&text).is_ok_and(|s| s.overall_pass)
             } else {
-                "Passed"
+                text.to_ascii_lowercase().contains("fail")
             };
+            let status = if warning { "Warning" } else { "Passed" };
             (status.to_owned(), preview)
         };
 
@@ -190,14 +232,66 @@ mod tests {
             error: None,
             duration_ms: 10,
         };
-        fs::write(dir.join(BENCHMARK_REPORT), r#"{"overall_pass":true}"#).unwrap();
+        let json = r#"{"overall_pass":true}"#;
+        fs::write(
+            dir.join(BENCHMARK_REPORT),
+            r#"{"overall_pass":false, "older":true}"#,
+        )
+        .unwrap();
+        fs::write(run.working_dir().join(BENCHMARK_REPORT), json).unwrap();
+        fs::write(run.working_dir().join(BENCHMARK_SCREENSHOT), b"picture").unwrap();
         assert_eq!(run.finish(&mut done).as_deref(), Some(BENCHMARK_REPORT));
         assert!(done.error.is_none());
+        assert_eq!(
+            fs::read_to_string(dir.join(BENCHMARK_REPORT)).unwrap(),
+            json
+        );
 
         let stale = BenchmarkRun::begin(&busy, &dir).unwrap();
         assert_eq!(stale.finish(&mut done), None);
-        assert!(done.error.unwrap().contains("new report"));
+        assert!(done.error.take().unwrap().contains("new report"));
+        let invalid = BenchmarkRun::begin(&busy, &dir).unwrap();
+        fs::write(
+            invalid.working_dir().join(BENCHMARK_REPORT),
+            format!("{json}}}"),
+        )
+        .unwrap();
+        assert_eq!(invalid.finish(&mut done), None);
+        assert!(done.error.unwrap().contains("invalid report"));
+        assert_eq!(
+            fs::read_to_string(dir.join(BENCHMARK_REPORT)).unwrap(),
+            json
+        );
         assert!(!busy.load(Ordering::Acquire));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_checks_still_publish_a_report_and_show_a_warning() {
+        let dir = temp_dir("failed");
+        let run = BenchmarkRun::begin(&Arc::default(), &dir).unwrap();
+        fs::write(
+            run.working_dir().join(BENCHMARK_REPORT),
+            r#"{"overall_pass":false}"#,
+        )
+        .unwrap();
+        fs::write(run.working_dir().join(BENCHMARK_SCREENSHOT), b"picture").unwrap();
+        let mut done = crate::runner::RunDoneEvent {
+            exit_code: Some(1),
+            error: None,
+            duration_ms: 10,
+        };
+        assert_eq!(run.finish(&mut done).as_deref(), Some(BENCHMARK_REPORT));
+        assert!(done.error.is_some());
+        let reports = list_reports(&dir).unwrap();
+        assert_eq!(
+            reports
+                .iter()
+                .find(|r| r.file_name == BENCHMARK_REPORT)
+                .unwrap()
+                .status_label,
+            "Warning"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -256,7 +256,9 @@ mod desktop_app {
                     &kind,
                     &al_run,
                     detected.layer_bench_path.as_deref(),
-                    reports_dir,
+                    benchmark
+                        .as_ref()
+                        .map_or(reports_dir, reports::BenchmarkRun::working_dir),
                 )?;
                 // Quick Check and Memory Soak write to reports/ relative to al-run's cwd.
                 if benchmark.is_none() && reports_dir == data_dir.join("reports") {
@@ -392,7 +394,10 @@ mod desktop_app {
         let working_dir = runner::prepare_app_launch(
             &mut profile,
             detected.layer_bench_path.as_deref(),
-            Path::new(&cfg.reports_dir),
+            benchmark.as_ref().map_or(
+                Path::new(&cfg.reports_dir),
+                reports::BenchmarkRun::working_dir,
+            ),
         )?;
 
         let effective_safe = safe_mode || cfg.always_safe_mode;

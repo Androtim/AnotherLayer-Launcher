@@ -379,6 +379,28 @@ fn convert_gh_release(rel: GhRelease) -> ReleaseMetadata {
     }
 }
 
+fn select_best_gh_release(releases: Vec<GhRelease>) -> Option<ReleaseMetadata> {
+    releases
+        .into_iter()
+        .find(|r| !r.draft && !r.assets.is_empty())
+        .map(convert_gh_release)
+}
+
+#[cfg(test)]
+fn parse_github_releases_json(raw: &str) -> Result<ReleaseMetadata, String> {
+    let releases: Vec<GhRelease> =
+        serde_json::from_str(raw).map_err(|e| format!("invalid GitHub releases JSON: {e}"))?;
+    select_best_gh_release(releases)
+        .ok_or_else(|| "no published non-draft release with assets found".to_owned())
+}
+
+#[cfg(test)]
+fn parse_github_release_json(raw: &str) -> Result<ReleaseMetadata, String> {
+    let rel: GhRelease =
+        serde_json::from_str(raw).map_err(|e| format!("invalid GitHub release JSON: {e}"))?;
+    Ok(convert_gh_release(rel))
+}
+
 /// Queries GitHub Releases for `owner_repo`, supporting prerelease-only repos like AnotherLayer.
 pub fn fetch_github_release(
     owner_repo: &str,
@@ -394,11 +416,8 @@ pub fn fetch_github_release(
     {
         if resp.status() == 200 {
             if let Ok(releases) = resp.into_json::<Vec<GhRelease>>() {
-                if let Some(best) = releases
-                    .into_iter()
-                    .find(|r| !r.draft && !r.assets.is_empty())
-                {
-                    return Ok(convert_gh_release(best));
+                if let Some(best) = select_best_gh_release(releases) {
+                    return Ok(best);
                 }
             }
         }
@@ -1181,6 +1200,106 @@ c9285bded180a4d1222ed85b6662ae98a4a02ccbc8a22403f1d5b7ec2821fe00  AnotherLayer-b
     }
 
     #[test]
+    fn parses_offline_github_release_json_for_both_repos() {
+        let anotherlayer_list_json = r#"[
+  {
+    "tag_name": "draft-build-4",
+    "name": "Draft Build 4",
+    "draft": true,
+    "assets": [
+      {
+        "name": "AnotherLayer-build-4-windows-x86_64.zip",
+        "browser_download_url": "https://github.com/Androtim/AnotherLayer/releases/download/draft-build-4/AnotherLayer-build-4-windows-x86_64.zip",
+        "size": 1024
+      }
+    ]
+  },
+  {
+    "tag_name": "empty-release",
+    "name": "Empty",
+    "draft": false,
+    "assets": []
+  },
+  {
+    "tag_name": "build-3",
+    "name": "",
+    "draft": false,
+    "assets": [
+      {
+        "name": "AnotherLayer-build-3-windows-x86_64.zip",
+        "browser_download_url": "https://evil.example.com/spoofed.zip",
+        "size": 999
+      },
+      {
+        "name": "AnotherLayer-build-3-windows-x86_64.zip",
+        "browser_download_url": "https://github.com/Androtim/AnotherLayer/releases/download/build-3/AnotherLayer-build-3-windows-x86_64.zip",
+        "size": 4500000
+      },
+      {
+        "name": "AnotherLayer-build-3-linux-x86_64.tar.gz",
+        "browser_download_url": "https://github.com/Androtim/AnotherLayer/releases/download/build-3/AnotherLayer-build-3-linux-x86_64.tar.gz",
+        "size": 4100000
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "browser_download_url": "https://github.com/Androtim/AnotherLayer/releases/download/build-3/SHA256SUMS.txt",
+        "size": 256
+      }
+    ]
+  }
+]"#;
+
+        let al = parse_github_releases_json(anotherlayer_list_json)
+            .expect("should select first non-draft release with assets");
+        assert_eq!(al.tag, "build-3");
+        assert_eq!(al.version, "build-3");
+        assert_eq!(al.assets.len(), 3, "spoofed non-GitHub URL must be dropped");
+        let al_asset = select_tool_asset(ANOTHERLAYER_REPO, &al.assets)
+            .expect("matching AnotherLayer platform asset");
+        assert!(al_asset.name.to_ascii_lowercase().contains("anotherlayer"));
+        assert!(al_asset.download_url.starts_with("https://github.com/"));
+        assert!(find_sha256sums_asset(&al.assets).is_some());
+
+        let layerbench_release_json = r#"{
+  "tag_name": "v0.4.1",
+  "name": "LayerBench v0.4.1",
+  "draft": false,
+  "assets": [
+    {
+      "name": "LayerBench-v0.4.1-linux-x86_64.tar.gz",
+      "browser_download_url": "https://github.com/Androtim/LayerBench/releases/download/v0.4.1/LayerBench-v0.4.1-linux-x86_64.tar.gz",
+      "size": 2200000
+    },
+    {
+      "name": "LayerBench-v0.4.1-windows-x86_64.zip",
+      "browser_download_url": "https://github.com/Androtim/LayerBench/releases/download/v0.4.1/LayerBench-v0.4.1-windows-x86_64.zip",
+      "size": 2400000
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "browser_download_url": "https://github.com/Androtim/LayerBench/releases/download/v0.4.1/SHA256SUMS.txt",
+      "size": 192
+    }
+  ]
+}"#;
+
+        let lb = parse_github_release_json(layerbench_release_json)
+            .expect("should parse single LayerBench release JSON");
+        assert_eq!(lb.tag, "v0.4.1");
+        assert_eq!(lb.version, "LayerBench v0.4.1");
+        let lb_asset = select_tool_asset(LAYERBENCH_REPO, &lb.assets)
+            .expect("Windows LayerBench guest archive");
+        let name = lb_asset.name.to_ascii_lowercase();
+        assert!(name.contains("layerbench") && name.ends_with(".zip"));
+        assert!(name.contains("windows") || name.contains("win64"));
+        assert!(find_sha256sums_asset(&lb.assets).is_some());
+
+        let drafts_only = r#"[{ "tag_name": "d1", "draft": true, "assets": [] }]"#;
+        assert!(parse_github_releases_json(drafts_only).is_err());
+    }
+
+    #[test]
+    #[ignore = "hits live GitHub API; rate-limited on shared CI runners"]
     fn live_github_release_metadata_resolves_both_repos() {
         let al = fetch_github_release(ANOTHERLAYER_REPO, Some("build-2"))
             .expect("AnotherLayer release metadata");

@@ -121,6 +121,7 @@ async function bootstrap(): Promise<void> {
   const tabParam = params.get("tab");
   const themeParam = params.get("theme");
   const simRunParam = !isTauri() ? params.get("sim_run") : null;
+  const simTestParam = !isTauri() ? params.get("sim_test") : null;
 
   const validTabs: NavTab[] = ["tests", "run", "plugins", "reports", "settings"];
   if (tabParam && validTabs.includes(tabParam as NavTab)) {
@@ -202,6 +203,39 @@ async function bootstrap(): Promise<void> {
                 ],
                 truncatedCount: 0,
               };
+    });
+  }
+
+  if (simTestParam === "soak_running" || simTestParam === "quick_done") {
+    store.mutate((draft) => {
+      draft.testRun =
+        simTestParam === "soak_running"
+          ? {
+              phase: "running",
+              kind: "soak",
+              progress: 24,
+              total: 102,
+              summaryTitle: "30-Min Memory Soak in progress",
+              summaryDetail: "Starting...",
+              logs: [
+                "Starting 30-Min Memory Soak...",
+                "Samples update every 60 seconds ([M00/30] through [M30/30]). Quiet pauses between ticks are normal.",
+                "[M00/30] Baseline VRAM 412 MiB / 12288 MiB",
+                "[M01/30] Sample VRAM 414 MiB (+2 MiB)",
+              ],
+              lastReportFile: null,
+            }
+          : {
+              phase: "done",
+              kind: "quick",
+              progress: 102,
+              total: 102,
+              summaryTitle: "Quick Check passed",
+              summaryDetail:
+                "All checks passed. Saved hardware-report.md and any capture files in C:\\Users\\Example\\AppData\\Local\\AnotherLayer\\reports.",
+              logs: [],
+              lastReportFile: "hardware-report.md",
+            };
     });
   }
 

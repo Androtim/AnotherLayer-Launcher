@@ -22,7 +22,7 @@ import type {
 } from "./types";
 import { DEFAULT_CORE_VERSION, formatCoreBadge } from "./utils/version";
 
-export const LAUNCHER_VERSION = "0.1.3-alpha.1";
+export const LAUNCHER_VERSION = "0.1.4";
 
 export const REPO_URLS = {
   anotherLayer: "https://github.com/Androtim/AnotherLayer",
@@ -129,7 +129,7 @@ const DEMO_CATALOG: RemoteCatalog = {
       version: LAUNCHER_VERSION,
       tag: `v${LAUNCHER_VERSION}`,
       releaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases",
-      notes: "Fixes Run App working directory and live launch logs, plus dynamic version badges.",
+      notes: "Hides flashing console windows on Windows, clarifies Memory Soak and Quick Check status, and stabilizes CI release tests.",
     },
     layerbench: {
       version: "0.4.1",
@@ -613,9 +613,15 @@ export const api = {
         kind === "quick"
           ? "Quick Check passed"
           : kind === "benchmark"
-            ? "All 102/102 checks passed"
-            : "Memory soak passed";
-      handlers.onFinished(true, title, `${label} · ${now} · Saved in reports/`, reportFile);
+            ? "Benchmark completed"
+            : "Memory Soak completed";
+      const detail =
+        kind === "quick"
+          ? `All checks passed. Saved hardware-report.md and any capture files in reports/ (${now}).`
+          : kind === "benchmark"
+            ? `Saved layerbench-report.json and layerbench_frame.png in reports/ (${now}).`
+            : `Saved gpu-soak.json in reports/ (${now}).`;
+      handlers.onFinished(true, title, detail, reportFile);
     }, 90);
 
     return () => window.clearInterval(demoTimer);

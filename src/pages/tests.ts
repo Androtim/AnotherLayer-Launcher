@@ -152,6 +152,11 @@ function renderStatusCard(): string {
         ${statusActions}
       </div>
       ${
+        isRunning && testRun.kind === "soak"
+          ? `<p class="status-hint">Soak samples update every 60 seconds (<code>[M00/30]</code> through <code>[M30/30]</code>). It is normal for the log to stay quiet between ticks.</p>`
+          : ""
+      }
+      ${
         isRunning
           ? `<progress aria-label="Test progress" max="${testRun.total}" value="${testRun.progress}"></progress>`
           : ""
@@ -402,7 +407,12 @@ async function startHardwareTest(kind: TestKind): Promise<void> {
       total: 102,
       summaryTitle: title,
       summaryDetail: "Starting...",
-      logs: [`Starting ${title.replace(" in progress", "")}...`],
+      logs: [
+        `Starting ${title.replace(" in progress", "")}...`,
+        ...(kind === "soak"
+          ? ["Samples update every 60 seconds ([M00/30] through [M30/30]). Quiet pauses between ticks are normal."]
+          : []),
+      ],
       lastReportFile: null,
     },
   });

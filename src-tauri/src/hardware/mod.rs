@@ -200,9 +200,9 @@ pub fn probe_hardware_with_bin_dir(
         .or_else(|| discover_layerbench(known_layerbench));
 
     if let Some(ref bin_path) = resolved_al_run {
-        let output = Command::new(bin_path)
-            .args(["--compat-report", "--no-save"])
-            .output();
+        let mut cmd = Command::new(bin_path);
+        crate::runner::hide_console_window(&mut cmd);
+        let output = cmd.args(["--compat-report", "--no-save"]).output();
 
         if let Ok(out) = output {
             if out.status.success() {

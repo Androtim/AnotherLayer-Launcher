@@ -231,6 +231,48 @@ pub fn prepare_app_launch(
     Ok(resolve_launch_working_dir(&profile.executable_path))
 }
 
+/// Windows creation flag that stops console-subsystem child processes from
+/// flashing a console window while still letting GUI swapchain windows open.
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Suppresses the transient console host window for background/piped child
+/// processes on Windows without affecting GUI windows (e.g. Vulkan swapchains).
+#[cfg(windows)]
+pub fn hide_console_window(cmd: &mut Command) -> &mut Command {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(CREATE_NO_WINDOW)
+}
+
+#[cfg(not(windows))]
+pub fn hide_console_window(cmd: &mut Command) -> &mut Command {
+    cmd
+}
+
+/// Formats the success title and detail shown after a test completes cleanly.
+#[must_use]
+pub fn format_test_finished_summary(kind: &str, saved_in: &str) -> (&'static str, String) {
+    let dir = saved_in.trim();
+    let location = if dir.is_empty() { "reports/" } else { dir };
+    match kind {
+        "quick" => (
+            "Quick Check passed",
+            format!(
+                "All checks passed. Saved hardware-report.md and any capture files in {location}."
+            ),
+        ),
+        "benchmark" => (
+            "Benchmark completed",
+            format!("Saved layerbench-report.json and layerbench_frame.png in {location}."),
+        ),
+        "soak" => (
+            "Memory Soak completed",
+            format!("Saved gpu-soak.json in {location}."),
+        ),
+        _ => ("Test completed", format!("Saved in {location}.")),
+    }
+}
+
 pub fn build_test_command(
     kind: &str,
     al_run: &Path,
@@ -238,6 +280,7 @@ pub fn build_test_command(
     reports_dir: &Path,
 ) -> Result<Command, String> {
     let mut cmd = Command::new(al_run);
+    hide_console_window(&mut cmd);
     match kind {
         "quick" => cmd.arg("--quick-test"),
         "benchmark" => cmd
@@ -263,6 +306,7 @@ impl ProcessTracker {
     }
 
     pub fn spawn_command_piped(&self, mut cmd: Command, bin: &str) -> Result<Child, String> {
+        hide_console_window(&mut cmd);
         let child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -296,9 +340,9 @@ impl ProcessTracker {
         if let Some(pid) = pid {
             #[cfg(windows)]
             {
-                let _ = Command::new("taskkill")
-                    .args(["/PID", &pid.to_string(), "/T", "/F"])
-                    .status();
+                let mut cmd = Command::new("taskkill");
+                hide_console_window(&mut cmd);
+                let _ = cmd.args(["/PID", &pid.to_string(), "/T", "/F"]).status();
             }
             #[cfg(not(windows))]
             {
@@ -713,5 +757,25 @@ mod tests {
         let msg = build_missing_al_run_message("al-run");
         assert!(msg.contains("Tests tab"));
         assert!(msg.contains("Install Latest AnotherLayer"));
+    }
+
+    #[test]
+    fn formats_clear_test_completion_summaries() {
+        let (title, detail) = format_test_finished_summary("quick", "C:\\Data\\reports");
+        assert_eq!(title, "Quick Check passed");
+        assert!(detail.contains("All checks passed"));
+        assert!(detail.contains("hardware-report.md"));
+        assert!(detail.contains("capture files"));
+        assert!(detail.contains("C:\\Data\\reports"));
+
+        let (b_title, b_detail) = format_test_finished_summary("benchmark", "reports/");
+        assert_eq!(b_title, "Benchmark completed");
+        assert!(b_detail.contains("layerbench-report.json"));
+        assert!(b_detail.contains("layerbench_frame.png"));
+
+        let (s_title, s_detail) = format_test_finished_summary("soak", "");
+        assert_eq!(s_title, "Memory Soak completed");
+        assert!(s_detail.contains("gpu-soak.json"));
+        assert!(s_detail.contains("reports/"));
     }
 }

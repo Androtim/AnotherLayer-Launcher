@@ -316,23 +316,27 @@ mod desktop_app {
             };
             let succeeded = done.exit_code == Some(0) && done.error.is_none();
             let ok = succeeded && report_file.is_some();
+            let saved_in = if kind == "benchmark" || reports_dir == data_dir.join("reports") {
+                cfg.reports_dir.as_str()
+            } else {
+                "reports/"
+            };
+            let (summary_title, summary_detail) = if ok {
+                let (title, detail) = runner::format_test_finished_summary(&kind, saved_in);
+                (title.to_owned(), detail)
+            } else {
+                (
+                    "Test exited with errors".to_owned(),
+                    done.error
+                        .unwrap_or_else(|| "See the run log for details.".to_owned()),
+                )
+            };
             let _ = app.emit(
                 "test-finished",
                 TestFinishedPayload {
                     ok,
-                    summary_title: if ok {
-                        "Test completed".to_owned()
-                    } else {
-                        "Test exited with errors".to_owned()
-                    },
-                    summary_detail: if ok && kind == "benchmark" {
-                        format!("Saved in {}", cfg.reports_dir)
-                    } else if ok {
-                        "Saved in reports/".to_owned()
-                    } else {
-                        done.error
-                            .unwrap_or_else(|| "See the run log for details.".to_owned())
-                    },
+                    summary_title,
+                    summary_detail,
                     report_file,
                 },
             );

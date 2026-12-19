@@ -12,6 +12,57 @@ const BENCHMARK_SCREENSHOT: &str = "layerbench_frame.png";
 #[derive(Deserialize)]
 struct BenchmarkSummary {
     overall_pass: bool,
+    #[serde(default)]
+    suites: Vec<serde_json::Value>,
+}
+
+impl BenchmarkSummary {
+    fn failed_checks(&self) -> String {
+        let mut failures = String::new();
+        for suite in &self.suites {
+            let Some(checks) = suite["checks"].as_array() else {
+                continue;
+            };
+            for check in checks {
+                if check["passed"] != false {
+                    continue;
+                }
+                let id = check["id"]
+                    .as_str()
+                    .or_else(|| check["name"].as_str())
+                    .unwrap_or("Unknown check");
+                let metric = check["metric"].as_str().unwrap_or("No details available");
+                failures.push_str(&format!("{id}: {metric}\n"));
+            }
+        }
+        failures
+    }
+}
+
+fn report_preview(name: &str, text: &str) -> (String, String) {
+    let mut preview = text.chars().take(2400).collect();
+    let warning = if name == BENCHMARK_REPORT {
+        match serde_json::from_str::<BenchmarkSummary>(text) {
+            Ok(report) if report.overall_pass => false,
+            Ok(report) => {
+                let failures = report.failed_checks();
+                if !failures.is_empty() {
+                    preview = format!(
+                        "Failed checks\n{failures}\nOpen the reports folder for the full JSON."
+                    )
+                    .chars()
+                    .take(2400)
+                    .collect();
+                }
+                true
+            }
+            Err(_) => true,
+        }
+    } else {
+        text.to_ascii_lowercase().contains("fail")
+    };
+    let status = if warning { "Warning" } else { "Passed" };
+    (status.to_owned(), preview)
 }
 
 // Build 3 can leave trailing bytes when the guest rewrites a longer file.
@@ -163,14 +214,7 @@ pub fn list_reports(reports_dir: &Path) -> Result<Vec<ReportEntry>, String> {
             )
         } else {
             let text = fs::read_to_string(&contained).unwrap_or_default();
-            let preview: String = text.chars().take(2400).collect();
-            let warning = if name == BENCHMARK_REPORT {
-                !serde_json::from_str::<BenchmarkSummary>(&text).is_ok_and(|s| s.overall_pass)
-            } else {
-                text.to_ascii_lowercase().contains("fail")
-            };
-            let status = if warning { "Warning" } else { "Passed" };
-            (status.to_owned(), preview)
+            report_preview(&name, &text)
         };
 
         entries_out.push(ReportEntry {
@@ -264,6 +308,27 @@ mod tests {
         );
         assert!(!busy.load(Ordering::Acquire));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn preview_shows_failed_checks_beyond_the_raw_text_limit() {
+        let report = serde_json::json!({
+            "overall_pass": false,
+            "settings": "x".repeat(3000),
+            "suites": [{"checks": [
+                {"passed": true, "id": "passing"},
+                {"passed": false, "id": "frame_pacer_60fps_jitter", "metric": "jitter=33.47%"}
+            ]}]
+        });
+        let (status, preview) = report_preview(BENCHMARK_REPORT, &report.to_string());
+        assert_eq!(status, "Warning");
+        assert!(preview.contains("frame_pacer_60fps_jitter: jitter=33.47%"));
+        assert!(!preview.contains("passing"));
+        let legacy = "ü".repeat(3000);
+        assert_eq!(
+            report_preview(BENCHMARK_REPORT, &legacy).1.chars().count(),
+            2400
+        );
     }
 
     #[test]

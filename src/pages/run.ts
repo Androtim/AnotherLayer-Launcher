@@ -151,13 +151,17 @@ export function renderRunPage(): string {
     ? 0
     : plugins.filter((p) => p.enabled).length;
   const coreMissing = hardware.probeComplete && !hardware.alRunAvailable;
+  const benchMissing = hardware.probeComplete && isBuiltInLayerBench(profile)
+    && !store.get().tools?.layerBenchPath && !hardware.layerBenchPath;
   const isRunning = appRun.phase === "running";
-  const launchDisabled = coreMissing || isRunning;
+  const launchDisabled = coreMissing || benchMissing || isRunning;
   const launchTitle = coreMissing
     ? "Install AnotherLayer core (al-run) from the Tests tab first"
-    : isRunning
-      ? "Stop the running app before launching another"
-      : "";
+    : benchMissing
+      ? "Install LayerBench on the Tests tab or locate LayerBench.exe in Settings"
+      : isRunning
+        ? "Stop the running app before launching another"
+        : "";
 
   return `
     <div class="page-inner">
@@ -170,11 +174,13 @@ export function renderRunPage(): string {
 
       <div class="stack">
         ${
-          coreMissing
+          coreMissing || benchMissing
             ? `<div class="notice notice-action" role="status">
                 <div class="flex grow" style="min-width: 0;">
                   ${iconSvg("cube")}
-                  <span>AnotherLayer core (al-run) is not installed yet. Install it in 1 click on the Tests tab to launch apps.</span>
+                  <span>${coreMissing
+                    ? "AnotherLayer core (al-run) is not installed yet. Install it on the Tests tab to launch apps."
+                    : "LayerBench.exe not found. Install LayerBench on the Tests tab or select the file in Settings."}</span>
                 </div>
                 <button type="button" class="btn-sm btn-primary" data-action="goto-tests-install">
                   <span>Open Tests tab</span>
@@ -206,7 +212,7 @@ export function renderRunPage(): string {
           <div class="row">
             <div class="row-copy">
               <b>Executable path</b>
-              <p class="mono-file">${esc(displayExecutable(profile) || "No file selected")}</p>
+              <p class="mono-file">${benchMissing ? "LayerBench.exe not found" : esc(displayExecutable(profile) || "No file selected")}</p>
             </div>
           </div>
           <div class="row">
@@ -334,7 +340,8 @@ export function renderRunPage(): string {
 function updateActiveProfile(patch: Partial<AppProfile>): void {
   const { profiles, selectedProfileId } = store.get();
   const next = profiles.map((p) => (p.id === selectedProfileId ? { ...p, ...patch } : p));
-  store.update({ profiles: next });
+  // Replacing the whole page on each input event would discard keyboard focus.
+  store.setQuiet({ profiles: next });
   void api.saveProfiles(next);
 }
 

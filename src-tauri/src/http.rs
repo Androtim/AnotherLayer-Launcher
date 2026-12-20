@@ -8,9 +8,10 @@ pub const LAUNCHER_USER_AGENT: &str = concat!("AnotherLayer-Launcher/", env!("CA
 /// `native_tls::TlsConnector` backed by Schannel; without it, every `https://`
 /// request fails with `UnknownScheme`. On Linux and other platforms, `ureq`'s
 /// `tls` feature configures rustls automatically.
-pub fn build_agent(timeout_secs: u64) -> Result<ureq::Agent, String> {
+fn build_agent_with_redirects(timeout_secs: u64, redirects: u32) -> Result<ureq::Agent, String> {
     let builder = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(timeout_secs))
+        .redirects(redirects)
         .user_agent(LAUNCHER_USER_AGENT);
 
     #[cfg(windows)]
@@ -26,4 +27,14 @@ pub fn build_agent(timeout_secs: u64) -> Result<ureq::Agent, String> {
     {
         Ok(builder.build())
     }
+}
+
+pub fn build_agent(timeout_secs: u64) -> Result<ureq::Agent, String> {
+    build_agent_with_redirects(timeout_secs, 5)
+}
+
+/// Builds an HTTPS-capable `ureq::Agent` that does not follow HTTP redirects.
+/// Useful for inspecting `Location` headers on GitHub `/releases/latest`.
+pub fn build_agent_no_redirect(timeout_secs: u64) -> Result<ureq::Agent, String> {
+    build_agent_with_redirects(timeout_secs, 0)
 }

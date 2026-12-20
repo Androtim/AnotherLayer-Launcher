@@ -3,7 +3,7 @@ use crate::hardware;
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -299,19 +299,42 @@ pub fn is_allowed_launcher_update_url(raw: &str) -> bool {
     false
 }
 
-fn is_allowed_redirect_host(raw: &str) -> bool {
-    if !catalog::is_clean_https_url(raw) {
-        return false;
+fn extract_https_redirect_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix("https://")?;
+    if rest.is_empty() || rest.starts_with('/') {
+        return None;
     }
-    let rest = raw.trim().strip_prefix("https://").unwrap_or("");
-    let host = rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    if rest.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+        return None;
+    }
+    Some(authority.to_ascii_lowercase())
+}
+
+fn is_allowed_redirect_host(raw: &str) -> bool {
+    let Some(host) = extract_https_redirect_host(raw) else {
+        return false;
+    };
     matches!(
         host.as_str(),
-        "github.com" | "objects.githubusercontent.com" | "anotherlayer.dev"
+        "github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "anotherlayer.dev"
+    )
+}
+
+fn is_allowed_release_redirect_url(raw: &str) -> bool {
+    let Some(host) = extract_https_redirect_host(raw) else {
+        return false;
+    };
+    matches!(
+        host.as_str(),
+        "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
     )
 }
 
@@ -512,8 +535,248 @@ pub fn download_launcher_asset_verified(
     Ok(actual)
 }
 
-/// Fetches a single GitHub release by exact tag.
-pub fn fetch_github_release_by_tag(owner_repo: &str, tag: &str) -> Result<ReleaseMetadata, String> {
+/// Parsed direct release metadata plus lowercase-filename -> SHA-256 map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedRelease {
+    metadata: ReleaseMetadata,
+    checksums: HashMap<String, String>,
+}
+
+/// Builds the direct, rate-limit-free GitHub Releases CDN URL for `SHA256SUMS.txt`.
+#[must_use]
+pub fn build_direct_sha256sums_url(owner_repo: &str, tag: &str) -> String {
+    format!(
+        "https://github.com/{}/releases/download/{}/SHA256SUMS.txt",
+        owner_repo.trim(),
+        tag.trim()
+    )
+}
+
+/// Builds the direct, rate-limit-free GitHub Releases CDN URL for a named release asset.
+#[must_use]
+pub fn build_direct_asset_url(owner_repo: &str, tag: &str, asset_name: &str) -> String {
+    format!(
+        "https://github.com/{}/releases/download/{}/{}",
+        owner_repo.trim(),
+        tag.trim(),
+        asset_name.trim()
+    )
+}
+
+fn is_safe_release_asset_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && !name.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '%')
+        })
+}
+
+fn is_safe_release_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && !tag.contains("..")
+        && !tag.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '%')
+        })
+}
+
+/// Parses all valid `<sha256> <filename>` lines from a `SHA256SUMS.txt` file.
+#[must_use]
+pub fn parse_sha256sums_entries(raw: &str) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(name_part) = parts.next() else {
+            continue;
+        };
+        let stripped = name_part.trim_start_matches('*');
+        let clean_name = stripped.strip_prefix("./").unwrap_or(stripped);
+        if !is_safe_release_asset_name(clean_name) {
+            continue;
+        }
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        entries.push((clean_name.to_owned(), hash.to_ascii_lowercase()));
+    }
+    entries
+}
+
+/// Builds `ReleaseMetadata` and a SHA-256 lookup map directly from `SHA256SUMS.txt`,
+/// requiring zero `api.github.com` requests.
+pub fn release_metadata_from_sha256sums(
+    owner_repo: &str,
+    tag: &str,
+    raw_sums: &str,
+) -> Result<(ReleaseMetadata, HashMap<String, String>), String> {
+    let clean_repo = owner_repo.trim();
+    let clean_tag = tag.trim();
+    if clean_repo.is_empty() || !is_safe_release_tag(clean_tag) {
+        return Err("release repository or tag is invalid".to_owned());
+    }
+    let parsed = parse_sha256sums_entries(raw_sums);
+    let mut assets = Vec::new();
+    let mut checksums = HashMap::new();
+    for (name, sha) in parsed {
+        let lower = name.to_ascii_lowercase();
+        if lower == "sha256sums.txt" || lower == "sha256sums" {
+            continue;
+        }
+        let download_url = build_direct_asset_url(clean_repo, clean_tag, &name);
+        if !is_allowed_release_url(&download_url) {
+            continue;
+        }
+        assets.push(ReleaseAsset {
+            name,
+            download_url,
+            size: 0,
+        });
+        checksums.insert(lower, sha);
+    }
+    if assets.is_empty() {
+        return Err(format!(
+            "SHA256SUMS.txt for {clean_repo}@{clean_tag} contained no valid release assets"
+        ));
+    }
+    let sums_url = build_direct_sha256sums_url(clean_repo, clean_tag);
+    assets.push(ReleaseAsset {
+        name: "SHA256SUMS.txt".to_owned(),
+        download_url: sums_url,
+        size: 0,
+    });
+    Ok((
+        ReleaseMetadata {
+            tag: clean_tag.to_owned(),
+            version: clean_tag.to_owned(),
+            assets,
+        },
+        checksums,
+    ))
+}
+
+/// Extracts a release tag from a GitHub `/releases/latest` HTTP `Location` redirect header.
+#[must_use]
+pub fn parse_tag_from_releases_redirect(location: &str, owner_repo: &str) -> Option<String> {
+    let trimmed = location.trim();
+    if !catalog::is_clean_https_url(trimmed) {
+        return None;
+    }
+    let prefix = format!("https://github.com/{}/releases/tag/", owner_repo.trim());
+    if trimmed.len() <= prefix.len() {
+        return None;
+    }
+    let head = trimmed.get(..prefix.len())?;
+    if !head.eq_ignore_ascii_case(&prefix) {
+        return None;
+    }
+    let tail = trimmed.get(prefix.len()..)?;
+    let raw_tag = tail.split(['/', '?', '#']).next().unwrap_or("");
+    is_safe_release_tag(raw_tag).then(|| raw_tag.to_owned())
+}
+
+/// Resolves the latest non-prerelease tag via the GitHub web redirect (zero `api.github.com` quota).
+pub fn resolve_latest_tag_via_redirect(owner_repo: &str) -> Result<String, String> {
+    let clean_repo = owner_repo.trim();
+    let url = format!("https://github.com/{clean_repo}/releases/latest");
+    let agent = crate::http::build_agent_no_redirect(METADATA_TIMEOUT_SECS)?;
+    let resp = agent
+        .get(&url)
+        .call()
+        .map_err(|e| format!("could not resolve latest release redirect for {clean_repo}: {e}"))?;
+    if !matches!(resp.status(), 301 | 302 | 303 | 307 | 308) {
+        return Err(format!(
+            "GitHub releases/latest returned HTTP {} instead of a tag redirect for {clean_repo}",
+            resp.status()
+        ));
+    }
+    let location = resp.header("location").ok_or_else(|| {
+        format!("GitHub releases/latest redirect for {clean_repo} had no Location header")
+    })?;
+    parse_tag_from_releases_redirect(location, clean_repo).ok_or_else(|| {
+        format!(
+            "GitHub releases/latest for {clean_repo} did not redirect to a specific release tag"
+        )
+    })
+}
+
+/// Formats a GitHub API HTTP status into a clear, user-friendly plain-English error message.
+#[must_use]
+pub fn format_github_api_status_error(
+    owner_repo: &str,
+    tag: Option<&str>,
+    status: u16,
+    rate_limit_remaining: Option<&str>,
+) -> String {
+    let clean_repo = owner_repo.trim();
+    let target = match tag.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => format!("{clean_repo}@{t}"),
+        None => clean_repo.to_owned(),
+    };
+    let releases_url = format!("https://github.com/{clean_repo}/releases");
+    let rate_limited = status == 429
+        || (status == 403 && matches!(rate_limit_remaining.map(str::trim), Some("0") | None));
+    if rate_limited {
+        format!(
+            "GitHub's hourly request limit (60 requests/hour per IP) was reached while checking {target}. Wait a bit and retry, or open {releases_url} in your browser."
+        )
+    } else if status == 403 {
+        format!(
+            "GitHub denied access (HTTP 403) while checking {target}. Wait a bit and retry, or open {releases_url} in your browser."
+        )
+    } else {
+        format!(
+            "GitHub returned HTTP {status} while checking {target}. Retry shortly, or open {releases_url} in your browser."
+        )
+    }
+}
+
+fn format_github_api_error(owner_repo: &str, tag: Option<&str>, err: &ureq::Error) -> String {
+    match err {
+        ureq::Error::Status(status, resp) => format_github_api_status_error(
+            owner_repo,
+            tag,
+            *status,
+            resp.header("x-ratelimit-remaining"),
+        ),
+        ureq::Error::Transport(t) => {
+            let target = match tag.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => format!("{owner_repo}@{s}"),
+                None => owner_repo.to_owned(),
+            };
+            format!("could not reach GitHub for {target}: {t}")
+        }
+    }
+}
+
+fn is_rate_limit_error(err: &ureq::Error) -> bool {
+    matches!(
+        err,
+        ureq::Error::Status(429, _) | ureq::Error::Status(403, _)
+    )
+}
+
+fn fetch_direct_release_by_tag(owner_repo: &str, tag: &str) -> Result<ResolvedRelease, String> {
+    let clean_tag = tag.trim();
+    if !is_safe_release_tag(clean_tag) {
+        return Err("release tag is empty or invalid".to_owned());
+    }
+    let sums_url = build_direct_sha256sums_url(owner_repo, clean_tag);
+    let raw_sums = fetch_sha256sums_text(&sums_url)?;
+    let (metadata, checksums) = release_metadata_from_sha256sums(owner_repo, clean_tag, &raw_sums)?;
+    Ok(ResolvedRelease {
+        metadata,
+        checksums,
+    })
+}
+
+fn fetch_github_api_release_by_tag(owner_repo: &str, tag: &str) -> Result<ReleaseMetadata, String> {
     let clean_tag = tag.trim();
     if clean_tag.is_empty() {
         return Err("release tag cannot be empty".to_owned());
@@ -524,17 +787,32 @@ pub fn fetch_github_release_by_tag(owner_repo: &str, tag: &str) -> Result<Releas
         .get(&tag_url)
         .set("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| format!("could not fetch release {owner_repo}@{clean_tag}: {e}"))?;
+        .map_err(|e| format_github_api_error(owner_repo, Some(clean_tag), &e))?;
     if resp.status() != 200 {
-        return Err(format!(
-            "GitHub release API returned HTTP {} for {owner_repo}@{clean_tag}",
-            resp.status()
+        return Err(format_github_api_status_error(
+            owner_repo,
+            Some(clean_tag),
+            resp.status(),
+            resp.header("x-ratelimit-remaining"),
         ));
     }
     let rel: GhRelease = resp
         .into_json()
         .map_err(|e| format!("invalid GitHub release JSON: {e}"))?;
     Ok(convert_gh_release(rel))
+}
+
+/// Fetches a release by exact tag, preferring direct `SHA256SUMS.txt` on GitHub Releases CDN
+/// (zero `api.github.com` quota) and falling back to `api.github.com` only if unavailable.
+pub fn fetch_github_release_by_tag(owner_repo: &str, tag: &str) -> Result<ReleaseMetadata, String> {
+    let clean_tag = tag.trim();
+    if clean_tag.is_empty() {
+        return Err("release tag cannot be empty".to_owned());
+    }
+    if let Ok(resolved) = fetch_direct_release_by_tag(owner_repo, clean_tag) {
+        return Ok(resolved.metadata);
+    }
+    fetch_github_api_release_by_tag(owner_repo, clean_tag)
 }
 
 #[cfg(any(unix, test))]
@@ -590,41 +868,77 @@ pub fn install_launcher_update_for_release(
     {
         pair
     } else {
-        let gh = fetch_github_release_by_tag(LAUNCHER_REPO, &release_info.tag)?;
-        let selected = select_launcher_platform_asset(&gh.assets, is_windows, running_appimage)
-            .ok_or_else(|| {
-                format!(
-                    "no compatible Launcher download found in {LAUNCHER_REPO}@{}",
-                    gh.tag
-                )
-            })?
-            .clone();
-        if !is_allowed_launcher_update_url(&selected.download_url) {
-            return Err(
-                "Launcher release asset URL is not on the allowed HTTPS update host list"
-                    .to_owned(),
-            );
-        }
         on_progress(InstallProgress {
             tool: "launcher".to_owned(),
             stage: "checksum".to_owned(),
             percent: 16,
-            message: format!("Fetching SHA-256 checksums for {}...", gh.tag),
+            message: format!("Fetching SHA-256 checksums for {}...", release_info.tag),
         });
-        let sums_asset = find_sha256sums_asset(&gh.assets).ok_or_else(|| {
-            format!(
-                "SHA256SUMS.txt missing from {LAUNCHER_REPO}@{}; refusing to run an unverified update",
-                gh.tag
-            )
-        })?;
-        let raw_sums = fetch_sha256sums_text(&sums_asset.download_url)?;
-        let expected = parse_sha256sums(&raw_sums, &selected.name).ok_or_else(|| {
-            format!(
-                "SHA-256 checksum not found for {}; refusing to run an unverified update",
-                selected.name
-            )
-        })?;
-        (selected, expected)
+        match fetch_direct_release_by_tag(LAUNCHER_REPO, &release_info.tag) {
+            Ok(resolved) => {
+                let selected = select_launcher_platform_asset(
+                    &resolved.metadata.assets,
+                    is_windows,
+                    running_appimage,
+                )
+                .ok_or_else(|| {
+                    format!(
+                        "no compatible Launcher download found in {LAUNCHER_REPO}@{}",
+                        resolved.metadata.tag
+                    )
+                })?
+                .clone();
+                if !is_allowed_launcher_update_url(&selected.download_url) {
+                    return Err(
+                        "Launcher release asset URL is not on the allowed HTTPS update host list"
+                            .to_owned(),
+                    );
+                }
+                let expected = resolved
+                    .checksums
+                    .get(&selected.name.to_ascii_lowercase())
+                    .cloned()
+                    .ok_or_else(|| {
+                        format!(
+                            "SHA-256 checksum not found for {}; refusing to run an unverified update",
+                            selected.name
+                        )
+                    })?;
+                (selected, expected)
+            }
+            Err(_) => {
+                let gh = fetch_github_api_release_by_tag(LAUNCHER_REPO, &release_info.tag)?;
+                let selected =
+                    select_launcher_platform_asset(&gh.assets, is_windows, running_appimage)
+                        .ok_or_else(|| {
+                            format!(
+                                "no compatible Launcher download found in {LAUNCHER_REPO}@{}",
+                                gh.tag
+                            )
+                        })?
+                        .clone();
+                if !is_allowed_launcher_update_url(&selected.download_url) {
+                    return Err(
+                        "Launcher release asset URL is not on the allowed HTTPS update host list"
+                            .to_owned(),
+                    );
+                }
+                let sums_asset = find_sha256sums_asset(&gh.assets).ok_or_else(|| {
+                    format!(
+                        "SHA256SUMS.txt missing from {LAUNCHER_REPO}@{}; refusing to run an unverified update",
+                        gh.tag
+                    )
+                })?;
+                let raw_sums = fetch_sha256sums_text(&sums_asset.download_url)?;
+                let expected = parse_sha256sums(&raw_sums, &selected.name).ok_or_else(|| {
+                    format!(
+                        "SHA-256 checksum not found for {}; refusing to run an unverified update",
+                        selected.name
+                    )
+                })?;
+                (selected, expected)
+            }
+        }
     };
 
     let updates_dir = data_dir.join("updates");
@@ -762,7 +1076,10 @@ pub fn is_allowed_release_url(raw: &str) -> bool {
         .to_ascii_lowercase();
     matches!(
         host.as_str(),
-        "github.com" | "api.github.com" | "objects.githubusercontent.com"
+        "github.com"
+            | "api.github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
     )
 }
 
@@ -889,45 +1206,41 @@ fn parse_github_release_json(raw: &str) -> Result<ReleaseMetadata, String> {
     Ok(convert_gh_release(rel))
 }
 
-/// Queries GitHub Releases for `owner_repo`, supporting prerelease-only repos like AnotherLayer.
-pub fn fetch_github_release(
+fn fetch_github_api_release(
     owner_repo: &str,
     fallback_tag: Option<&str>,
 ) -> Result<ReleaseMetadata, String> {
     let agent = crate::http::build_agent(METADATA_TIMEOUT_SECS)?;
 
     let list_url = format!("https://api.github.com/repos/{owner_repo}/releases?per_page=10");
-    if let Ok(resp) = agent
+    match agent
         .get(&list_url)
         .set("Accept", "application/vnd.github+json")
         .call()
     {
-        if resp.status() == 200 {
+        Ok(resp) if resp.status() == 200 => {
             if let Ok(releases) = resp.into_json::<Vec<GhRelease>>() {
                 if let Some(best) = select_best_gh_release(releases) {
                     return Ok(best);
                 }
             }
         }
+        Ok(resp) if matches!(resp.status(), 403 | 429) => {
+            return Err(format_github_api_status_error(
+                owner_repo,
+                fallback_tag,
+                resp.status(),
+                resp.header("x-ratelimit-remaining"),
+            ));
+        }
+        Err(ref e) if is_rate_limit_error(e) => {
+            return Err(format_github_api_error(owner_repo, fallback_tag, e));
+        }
+        _ => {}
     }
 
     if let Some(tag) = fallback_tag.map(str::trim).filter(|t| !t.is_empty()) {
-        let tag_url = format!("https://api.github.com/repos/{owner_repo}/releases/tags/{tag}");
-        let resp = agent
-            .get(&tag_url)
-            .set("Accept", "application/vnd.github+json")
-            .call()
-            .map_err(|e| format!("could not fetch release {owner_repo}@{tag}: {e}"))?;
-        if resp.status() != 200 {
-            return Err(format!(
-                "GitHub release API returned HTTP {} for {owner_repo}@{tag}",
-                resp.status()
-            ));
-        }
-        let rel: GhRelease = resp
-            .into_json()
-            .map_err(|e| format!("invalid GitHub release JSON: {e}"))?;
-        return Ok(convert_gh_release(rel));
+        return fetch_github_api_release_by_tag(owner_repo, tag);
     }
 
     let latest_url = format!("https://api.github.com/repos/{owner_repo}/releases/latest");
@@ -935,17 +1248,61 @@ pub fn fetch_github_release(
         .get(&latest_url)
         .set("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| format!("could not fetch latest release for {owner_repo}: {e}"))?;
+        .map_err(|e| format_github_api_error(owner_repo, None, &e))?;
     if resp.status() != 200 {
-        return Err(format!(
-            "GitHub release API returned HTTP {} for {owner_repo}",
-            resp.status()
+        return Err(format_github_api_status_error(
+            owner_repo,
+            None,
+            resp.status(),
+            resp.header("x-ratelimit-remaining"),
         ));
     }
     let rel: GhRelease = resp
         .into_json()
         .map_err(|e| format!("invalid GitHub release JSON: {e}"))?;
     Ok(convert_gh_release(rel))
+}
+
+fn resolve_release_direct_first(
+    owner_repo: &str,
+    target_tag: Option<&str>,
+    fallback_tag: Option<&str>,
+) -> Result<ResolvedRelease, String> {
+    if let Some(exact) = target_tag.map(str::trim).filter(|t| !t.is_empty()) {
+        if let Ok(resolved) = fetch_direct_release_by_tag(owner_repo, exact) {
+            return Ok(resolved);
+        }
+        return Ok(ResolvedRelease {
+            metadata: fetch_github_api_release_by_tag(owner_repo, exact)?,
+            checksums: HashMap::new(),
+        });
+    }
+
+    if let Ok(latest_tag) = resolve_latest_tag_via_redirect(owner_repo) {
+        if let Ok(resolved) = fetch_direct_release_by_tag(owner_repo, &latest_tag) {
+            return Ok(resolved);
+        }
+    }
+
+    if let Some(fb) = fallback_tag.map(str::trim).filter(|t| !t.is_empty()) {
+        if let Ok(resolved) = fetch_direct_release_by_tag(owner_repo, fb) {
+            return Ok(resolved);
+        }
+    }
+
+    Ok(ResolvedRelease {
+        metadata: fetch_github_api_release(owner_repo, fallback_tag)?,
+        checksums: HashMap::new(),
+    })
+}
+
+/// Queries GitHub Releases for `owner_repo`, preferring direct GitHub Releases CDN redirects
+/// and `SHA256SUMS.txt` (zero `api.github.com` quota) and supporting prerelease-only repos.
+pub fn fetch_github_release(
+    owner_repo: &str,
+    fallback_tag: Option<&str>,
+) -> Result<ReleaseMetadata, String> {
+    Ok(resolve_release_direct_first(owner_repo, None, fallback_tag)?.metadata)
 }
 
 fn fetch_sha256sums_text(url: &str) -> Result<String, String> {
@@ -957,6 +1314,9 @@ fn fetch_sha256sums_text(url: &str) -> Result<String, String> {
         .get(url)
         .call()
         .map_err(|e| format!("failed downloading SHA256SUMS.txt: {e}"))?;
+    if !is_allowed_release_redirect_url(resp.get_url()) {
+        return Err("SHA256SUMS redirect URL is not an allowed GitHub HTTPS URL".to_owned());
+    }
     if resp.status() != 200 {
         return Err(format!("SHA256SUMS.txt returned HTTP {}", resp.status()));
     }
@@ -993,6 +1353,9 @@ pub fn download_file_with_sha256(
         .get(url)
         .call()
         .map_err(|e| format!("download failed: {e}"))?;
+    if !is_allowed_release_redirect_url(resp.get_url()) {
+        return Err("download redirected to a disallowed host".to_owned());
+    }
     if resp.status() != 200 {
         return Err(format!("download returned HTTP {}", resp.status()));
     }
@@ -1345,11 +1708,8 @@ pub fn install_tool_from_repo_checked(
         message: format!("Checking latest {display_name} release on GitHub..."),
     });
 
-    let release = if let Some(exact) = target_tag.map(str::trim).filter(|t| !t.is_empty()) {
-        fetch_github_release_by_tag(owner_repo, exact)?
-    } else {
-        fetch_github_release(owner_repo, fallback_tag)?
-    };
+    let resolved = resolve_release_direct_first(owner_repo, target_tag, fallback_tag)?;
+    let release = resolved.metadata;
     let asset = select_tool_asset(owner_repo, &release.assets).ok_or_else(|| {
         format!(
             "no compatible download found in {owner_repo}@{}",
@@ -1357,7 +1717,13 @@ pub fn install_tool_from_repo_checked(
         )
     })?;
 
-    let expected_sha256 = if let Some(sums_asset) = find_sha256sums_asset(&release.assets) {
+    let expected_sha256 = if let Some(hash) = resolved
+        .checksums
+        .get(&asset.name.to_ascii_lowercase())
+        .cloned()
+    {
+        Some(hash)
+    } else if let Some(sums_asset) = find_sha256sums_asset(&release.assets) {
         on_progress(InstallProgress {
             tool: tool_id.to_owned(),
             stage: "checksum".to_owned(),
@@ -1963,6 +2329,221 @@ c9285bded180a4d1222ed85b6662ae98a4a02ccbc8a22403f1d5b7ec2821fe00  AnotherLayer-b
             resolve_launcher_asset_from_catalog(&rel, false, false).is_none(),
             "asset missing mandatory SHA-256 must be rejected"
         );
+    }
+
+    #[test]
+    fn resolves_direct_sha256sums_for_all_three_repos_without_github_api() {
+        // Exact SHA256SUMS.txt formats served from github.com/.../releases/download/<tag>/SHA256SUMS.txt
+        let core_sums = "\
+8d973195ab45dae5ab730a9523c2e99ecdfd0922aba5a97eb157a47be297f653  AnotherLayer-build-3-windows-x86_64.zip
+f9aff069d7816eade70055dd2d4d5db24a083275f84571bdb2ddd25112270f6d  AnotherLayer-build-3-linux-x86_64.tar.gz
+";
+        let (core_rel, core_sums_map) =
+            release_metadata_from_sha256sums(ANOTHERLAYER_REPO, "build-3", core_sums)
+                .expect("core direct metadata");
+        assert_eq!(core_rel.tag, "build-3");
+        let core_win = select_platform_asset(&core_rel.assets, true).expect("core windows zip");
+        assert_eq!(core_win.name, "AnotherLayer-build-3-windows-x86_64.zip");
+        assert_eq!(
+            core_win.download_url,
+            "https://github.com/Androtim/AnotherLayer/releases/download/build-3/AnotherLayer-build-3-windows-x86_64.zip"
+        );
+        assert_eq!(
+            core_sums_map
+                .get(&core_win.name.to_ascii_lowercase())
+                .map(String::as_str),
+            Some("8d973195ab45dae5ab730a9523c2e99ecdfd0922aba5a97eb157a47be297f653")
+        );
+        let core_linux = select_platform_asset(&core_rel.assets, false).expect("core linux tar.gz");
+        assert_eq!(core_linux.name, "AnotherLayer-build-3-linux-x86_64.tar.gz");
+        assert_eq!(
+            core_sums_map
+                .get(&core_linux.name.to_ascii_lowercase())
+                .map(String::as_str),
+            Some("f9aff069d7816eade70055dd2d4d5db24a083275f84571bdb2ddd25112270f6d")
+        );
+        assert!(core_rel
+            .assets
+            .iter()
+            .all(|a| !a.download_url.contains("api.github.com")));
+        assert!(find_sha256sums_asset(&core_rel.assets).is_some());
+
+        let lb_sums = "\
+aefc41472d9541d419cabd8c348c30c50447eaa02d5aeb2a2ec330e6e87f3a28  LayerBench-v0.4.1-windows-x86_64.zip
+d46f55bcddc1739f15e7b4624589839ce3cf34c77a2aa63a91bac39ae9cde4c9  LayerBench-v0.4.1-linux-x86_64.tar.gz
+";
+        let (lb_rel, lb_sums_map) =
+            release_metadata_from_sha256sums(LAYERBENCH_REPO, "v0.4.1", lb_sums)
+                .expect("layerbench direct metadata");
+        let lb_asset = select_tool_asset(LAYERBENCH_REPO, &lb_rel.assets)
+            .expect("layerbench always selects windows guest zip");
+        assert_eq!(lb_asset.name, "LayerBench-v0.4.1-windows-x86_64.zip");
+        assert_eq!(
+            lb_asset.download_url,
+            "https://github.com/Androtim/LayerBench/releases/download/v0.4.1/LayerBench-v0.4.1-windows-x86_64.zip"
+        );
+        assert_eq!(
+            lb_sums_map
+                .get(&lb_asset.name.to_ascii_lowercase())
+                .map(String::as_str),
+            Some("aefc41472d9541d419cabd8c348c30c50447eaa02d5aeb2a2ec330e6e87f3a28")
+        );
+
+        let launcher_sums = "\
+de489f5c53f6e81548aba020b22bc7b565acd04a5c216f742a9f1b5591483acf  AnotherLayer.Launcher_0.1.5_amd64.AppImage
+5ae9ffc83a76dfc1fcddca735a2b98e970f55342e6d0c58708b5ee73b0fe31cc  AnotherLayer.Launcher_0.1.5_amd64.deb
+9c800d956380897a7dd8cd6b5b04d7dea23bed81c877a9c949e32c58984f1407  AnotherLayer.Launcher_0.1.5_x64-setup.exe
+cce99d383e2a0643db986a4e51975a32b3a2c87c42afab2ec10448f343970bec  AnotherLayer.Launcher_0.1.5_x64_en-US.msi
+";
+        let (ln_rel, ln_sums_map) =
+            release_metadata_from_sha256sums(LAUNCHER_REPO, "v0.1.5-alpha.2", launcher_sums)
+                .expect("launcher direct metadata");
+        let ln_win = select_launcher_platform_asset(&ln_rel.assets, true, false)
+            .expect("launcher windows setup");
+        assert_eq!(ln_win.name, "AnotherLayer.Launcher_0.1.5_x64-setup.exe");
+        assert!(is_allowed_launcher_update_url(&ln_win.download_url));
+        assert_eq!(
+            ln_sums_map
+                .get(&ln_win.name.to_ascii_lowercase())
+                .map(String::as_str),
+            Some("9c800d956380897a7dd8cd6b5b04d7dea23bed81c877a9c949e32c58984f1407")
+        );
+        let ln_appimage =
+            select_launcher_platform_asset(&ln_rel.assets, false, true).expect("launcher appimage");
+        assert_eq!(
+            ln_appimage.name,
+            "AnotherLayer.Launcher_0.1.5_amd64.AppImage"
+        );
+        let ln_deb =
+            select_launcher_platform_asset(&ln_rel.assets, false, false).expect("launcher deb");
+        assert_eq!(ln_deb.name, "AnotherLayer.Launcher_0.1.5_amd64.deb");
+    }
+
+    #[test]
+    fn rejects_unsafe_sha256sums_entries_and_bad_tags() {
+        let mixed = "\
+# comment line
+0000000000000000000000000000000000000000000000000000000000000000  ../escape.zip
+1111111111111111111111111111111111111111111111111111111111111111  sub/dir.zip
+2222222222222222222222222222222222222222222222222222222222222222  bad%20name.zip
+notahash  valid.zip
+3333333333333333333333333333333333333333333333333333333333333333 *./Good-windows-x86_64.zip
+";
+        let entries = parse_sha256sums_entries(mixed);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, "Good-windows-x86_64.zip");
+
+        assert!(release_metadata_from_sha256sums(ANOTHERLAYER_REPO, "../bad", mixed).is_err());
+        assert!(
+            release_metadata_from_sha256sums(ANOTHERLAYER_REPO, "build-3", "# empty\n").is_err()
+        );
+    }
+
+    #[test]
+    fn parses_github_releases_latest_redirect_locations() {
+        assert_eq!(
+            parse_tag_from_releases_redirect(
+                "https://github.com/Androtim/LayerBench/releases/tag/v0.4.1",
+                LAYERBENCH_REPO
+            )
+            .as_deref(),
+            Some("v0.4.1")
+        );
+        assert_eq!(
+            parse_tag_from_releases_redirect(
+                "https://github.com/Androtim/AnotherLayer/releases/tag/build-3?ref=latest",
+                ANOTHERLAYER_REPO
+            )
+            .as_deref(),
+            Some("build-3")
+        );
+        // Prerelease-only repos redirect to /releases with no tag
+        assert!(parse_tag_from_releases_redirect(
+            "https://github.com/Androtim/AnotherLayer/releases",
+            ANOTHERLAYER_REPO
+        )
+        .is_none());
+        // Disallowed hosts or mismatched repos are rejected
+        assert!(parse_tag_from_releases_redirect(
+            "https://evil.example.com/Androtim/LayerBench/releases/tag/v0.4.1",
+            LAYERBENCH_REPO
+        )
+        .is_none());
+        assert!(parse_tag_from_releases_redirect(
+            "https://github.com/evil/LayerBench/releases/tag/v0.4.1",
+            LAYERBENCH_REPO
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn allows_github_release_assets_redirect_host() {
+        let signed = "https://release-assets.githubusercontent.com/github-production-release-asset/123/abc?sp=r&sv=2018-11-09&sig=xyz&jwt=tok";
+        assert!(is_allowed_redirect_host(signed));
+        assert!(is_allowed_release_redirect_url(signed));
+        assert!(is_allowed_release_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/123/abc"
+        ));
+        assert!(!is_allowed_release_redirect_url(
+            "https://github.com@evil.example.com/file.zip"
+        ));
+        assert!(!is_allowed_release_redirect_url(
+            "http://release-assets.githubusercontent.com/file.zip"
+        ));
+    }
+
+    #[test]
+    fn formats_friendly_github_api_403_and_error_messages() {
+        let rate_403 =
+            format_github_api_status_error(ANOTHERLAYER_REPO, Some("build-3"), 403, Some("0"));
+        assert!(rate_403.contains("60 requests/hour"));
+        assert!(rate_403.contains("https://github.com/Androtim/AnotherLayer/releases"));
+        assert!(rate_403.contains("retry"));
+        assert!(!rate_403.contains('\u{2014}'));
+
+        let rate_403_no_hdr =
+            format_github_api_status_error(LAUNCHER_REPO, Some("v0.1.5-alpha.2"), 403, None);
+        assert!(rate_403_no_hdr.contains("60 requests/hour"));
+        assert!(!rate_403_no_hdr.contains('\u{2014}'));
+
+        let rate_429 =
+            format_github_api_status_error(LAYERBENCH_REPO, Some("v0.4.1"), 429, Some("5"));
+        assert!(rate_429.contains("60 requests/hour"));
+
+        let denied_403 =
+            format_github_api_status_error(ANOTHERLAYER_REPO, Some("build-3"), 403, Some("42"));
+        assert!(denied_403.contains("denied access"));
+        assert!(!denied_403.contains('\u{2014}'));
+
+        let server_500 = format_github_api_status_error(ANOTHERLAYER_REPO, None, 500, None);
+        assert!(server_500.contains("HTTP 500"));
+        assert!(!server_500.contains('\u{2014}'));
+    }
+
+    #[test]
+    #[ignore = "hits live GitHub Releases CDN (zero api.github.com quota)"]
+    fn live_direct_sha256sums_smoke_all_three_repos() {
+        let core = fetch_direct_release_by_tag(ANOTHERLAYER_REPO, "build-3")
+            .expect("direct build-3 SHA256SUMS.txt");
+        let core_win = select_platform_asset(&core.metadata.assets, true).expect("core win zip");
+        assert_eq!(core_win.name, "AnotherLayer-build-3-windows-x86_64.zip");
+        assert!(core
+            .checksums
+            .contains_key(&core_win.name.to_ascii_lowercase()));
+
+        let lb_tag = resolve_latest_tag_via_redirect(LAYERBENCH_REPO)
+            .expect("LayerBench latest tag via redirect");
+        let lb = fetch_direct_release_by_tag(LAYERBENCH_REPO, &lb_tag)
+            .expect("direct LayerBench SHA256SUMS.txt");
+        let lb_win = select_tool_asset(LAYERBENCH_REPO, &lb.metadata.assets)
+            .expect("LayerBench windows zip");
+        assert!(lb.checksums.contains_key(&lb_win.name.to_ascii_lowercase()));
+
+        let ln = fetch_direct_release_by_tag(LAUNCHER_REPO, "v0.1.5-alpha.2")
+            .expect("direct Launcher SHA256SUMS.txt");
+        let ln_win = select_launcher_platform_asset(&ln.metadata.assets, true, false)
+            .expect("Launcher windows setup");
+        assert!(ln.checksums.contains_key(&ln_win.name.to_ascii_lowercase()));
     }
 
     #[test]

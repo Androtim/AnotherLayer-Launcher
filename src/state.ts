@@ -188,8 +188,8 @@ export const INITIAL_STATE: AppState = {
         notes: `Public Alpha ${DEFAULT_CORE_VERSION} with LayerBench v0.4.1 support.`,
       },
       launcher: {
-        version: "0.1.5",
-        tag: "v0.1.5",
+        version: "0.1.6",
+        tag: "v0.1.6",
         releaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases",
         notes: null,
       },

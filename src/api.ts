@@ -28,7 +28,7 @@ import type {
 import { getBenchmarkPresetMeta } from "./types";
 import { DEFAULT_CORE_VERSION, formatCoreBadge } from "./utils/version";
 
-export const LAUNCHER_VERSION = "0.1.5";
+export const LAUNCHER_VERSION = "0.1.6";
 
 export const REPO_URLS = {
   anotherLayer: "https://github.com/Androtim/AnotherLayer",
@@ -649,26 +649,26 @@ export const api = {
     }
 
     const steps: InstallProgress[] = [
-      { tool: "launcher", stage: "metadata", percent: 12, message: "Preparing Launcher 0.1.6 update..." },
-      { tool: "launcher", stage: "checksum", percent: 24, message: "Fetching SHA-256 checksums for v0.1.6..." },
-      { tool: "launcher", stage: "download", percent: 72, message: "Downloading AnotherLayer-Launcher_0.1.6_x64-setup.exe..." },
+      { tool: "launcher", stage: "metadata", percent: 12, message: "Preparing Launcher 0.1.7 update..." },
+      { tool: "launcher", stage: "checksum", percent: 24, message: "Fetching SHA-256 checksums for v0.1.7..." },
+      { tool: "launcher", stage: "download", percent: 72, message: "Downloading AnotherLayer-Launcher_0.1.7_x64-setup.exe..." },
       { tool: "launcher", stage: "verify", percent: 94, message: "SHA-256 verified. Preparing update..." },
-      { tool: "launcher", stage: "done", percent: 100, message: "Verified installer started for v0.1.6." },
+      { tool: "launcher", stage: "done", percent: 100, message: "Verified installer started for v0.1.7." },
     ];
     for (const s of steps) {
       onProgress(s);
       await new Promise((r) => window.setTimeout(r, 120));
     }
     return {
-      version: "0.1.6",
-      tag: "v0.1.6",
-      assetName: "AnotherLayer-Launcher_0.1.6_x64-setup.exe",
-      installedPath: "C:\\Users\\Demo\\AppData\\Local\\dev.anotherlayer.launcher\\updates\\AnotherLayer-Launcher_0.1.6_x64-setup.exe",
+      version: "0.1.7",
+      tag: "v0.1.7",
+      assetName: "AnotherLayer-Launcher_0.1.7_x64-setup.exe",
+      installedPath: "C:\\Users\\Demo\\AppData\\Local\\dev.anotherlayer.launcher\\updates\\AnotherLayer-Launcher_0.1.7_x64-setup.exe",
       sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       sha256Verified: true,
       action: "installer_launched",
       shouldExit: false,
-      message: "Preview mode: verified installer would launch for Launcher v0.1.6 (SHA-256 verified).",
+      message: "Preview mode: verified installer would launch for Launcher v0.1.7 (SHA-256 verified).",
     };
   },
 
@@ -1067,14 +1067,14 @@ export const api = {
       return {
         upToDate: false,
         currentLabel: `Launcher v${LAUNCHER_VERSION} · ${badge}`,
-        latestLabel: "Launcher v0.1.6 & Core Build 4",
-        releaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases/tag/v0.1.6",
+        latestLabel: "Launcher v0.1.7 & Core Build 4",
+        releaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases/tag/v0.1.7",
         note: "New Public Alpha updates are available. All updates are SHA-256 verified before running.",
         launcherUpToDate: false,
         launcherCurrentVersion: LAUNCHER_VERSION,
-        launcherLatestVersion: "0.1.6",
-        launcherLatestTag: "v0.1.6",
-        launcherReleaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases/tag/v0.1.6",
+        launcherLatestVersion: "0.1.7",
+        launcherLatestTag: "v0.1.7",
+        launcherReleaseUrl: "https://github.com/Androtim/AnotherLayer-Launcher/releases/tag/v0.1.7",
         coreUpToDate: false,
         coreCurrentLabel: badge,
         coreLatestVersion: "Build 4",

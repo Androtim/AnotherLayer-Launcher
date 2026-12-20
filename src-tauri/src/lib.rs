@@ -686,14 +686,16 @@ mod desktop_app {
     }
 
     #[tauri::command]
-    async fn check_for_updates(state: State<'_, LauncherState>) -> UpdateCheckResult {
+    async fn check_for_updates(
+        state: State<'_, LauncherState>,
+    ) -> Result<UpdateCheckResult, String> {
         let cfg = current_settings(&state);
         let channel = cfg.release_channel;
         let core_tag = cfg.installed_core_tag.clone();
         let lb_tag = cfg.installed_layerbench_tag.clone();
         let core_tag_fb = core_tag.clone();
         let lb_tag_fb = lb_tag.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        Ok(tauri::async_runtime::spawn_blocking(move || {
             let remote = catalog::fetch_catalog();
             updater::evaluate_catalog_updates_for_channel(
                 &remote,
@@ -713,7 +715,7 @@ mod desktop_app {
                 &core_tag_fb,
                 &lb_tag_fb,
             )
-        })
+        }))
     }
 
     #[tauri::command]
